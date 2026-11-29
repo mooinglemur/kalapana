@@ -10,16 +10,16 @@ only serves files and keeps a catalog of apworld bundles built from the curated
   1. downloads the index;
   2. downloads every locked apworld version, checked against `index.lock`;
   3. analyzes each new one in a sandbox (see below), along with the pinned Universal Tracker and its optional Tracker Addons, which add commands such as `/next_progression`;
-  4. publishes `catalog.json`.
+  4. publishes the catalog.
 
-  Results are cached by apworld sha256, so later refreshes only process new versions.
+  Steps 3 and 4 run once for each pinned Archipelago version the index describes, with the worlds and releases the index offers there. Results are cached by apworld sha256 and Archipelago version, so later refreshes only process new versions.
 - **Analysis sandbox.** Apworlds are arbitrary Python. Each one is imported in a child Node process running Pyodide under Node's permission model: no network, no child processes, no environment, and writes only to its job directory. The analysis records:
   - the world's datapackage checksum;
   - whether Universal Tracker needs a player YAML or a poptracker pack for it;
   - which Pyodide packages it needs.
 
   It also produces a precompiled bundle of the world.
-- **Browser.** The page opens a short connection to the room to read its datapackage checksums, picks the matching world bundle from the catalog, asks for a YAML or pack if the world needs one, then runs the tracker in a Web Worker. A player can use their own `.apworld` instead of the catalog's at any time, even while tracking, for a room no catalog version matches or for a newer version with different logic. It is checked against the room's game and datapackage in the browser and never uploaded to the server. Dropped connections are retried with backoff, but not while the tab is hidden. The last connection details and a short Recent list are kept in localStorage.
+- **Browser.** The page opens a short connection to the room to read its datapackage checksums and the Archipelago version it was generated with, picks the matching world bundle from the catalog (the player can choose the Archipelago version instead), asks for a YAML or pack if the world needs one, then runs the tracker in a Web Worker. A player can use their own `.apworld` instead of the catalog's at any time, even while tracking, for a room no catalog version matches or for a newer version with different logic. It is checked against the room's game and datapackage in the browser and never uploaded to the server. Dropped connections are retried with backoff, but not while the tab is hidden. The last connection details and a short Recent list are kept in localStorage.
 
 ## Configuration
 
@@ -42,7 +42,7 @@ only serves files and keeps a catalog of apworld bundles built from the curated
 | Route | Notes |
 |---|---|
 | `GET /` | The web app. |
-| `GET /catalog.json` | Current catalog. |
+| `GET /catalog-v2.json` | Current catalog. |
 | `GET /runtime/pyodide-<version>/*`, `/bundles/core/<key>.zip`, `/bundles/worlds/<key>.zip` | Immutable assets. |
 | `GET /healthz` | Liveness. |
 | `GET /readyz` | 200 once a catalog exists. |
@@ -66,7 +66,7 @@ Requires Node 26: the analyzer sandbox relies on the permission model's `--allow
 
 ## Updating pinned versions
 
-`deploy/inputs.json` pins the Archipelago release (it must match the index's `archipelago_version`), Pyodide, Universal Tracker, Tracker Addons (optional; a new release rebuilds only the addons bundle), the pure-Python wheels, and pure-Python packages only published as source (a `sources` entry names the tarball and the package directory inside it), all by sha256. A refresh fails loudly if the index moves to a different Archipelago version than the image has.
+`deploy/inputs.json` pins the Archipelago releases (each with the wheels only it uses), Pyodide, Universal Tracker and Tracker Addons (optional; a new release of either rebuilds only their own bundles), the pure-Python wheels every Archipelago version shares, and pure-Python packages only published as source (a `sources` entry names the tarball and the package directory inside it), all by sha256. The catalog covers the Archipelago versions both the image and the index have. A refresh reports a version only the index has as a failure in `/admin/status`, drops a version only the image has, and stops if they have none in common.
 
 Kalapana's own version is `VERSION` in `server/version.mjs`. The image build stamps in the commit it was built from (the `KALAPANA_COMMIT` build argument, which `.gitlab-ci.yml` fills from the pipeline), so the page footer reads `0.1.0+abc1234` (the commit as semver build metadata); a local run shows the number alone.
 

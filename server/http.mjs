@@ -163,7 +163,7 @@ async function handle(req, res) {
     if (!authorized(req)) return sendJson(res, 401, { error: "unauthorized" });
     return sendJson(res, 200, await refreshStatus());
   }
-  if (path === "/catalog.json") return sendFile(req, res, paths.catalog());
+  if (path === "/catalog-v2.json") return sendFile(req, res, paths.catalog());
 
   let match = path.match(/^\/runtime\/pyodide-([^/]+)\/([A-Za-z0-9._-]+)$/);
   if (match) {

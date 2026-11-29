@@ -7,10 +7,10 @@ This document describes the architecture of the test instance. It builds on the 
 ## Summary
 
 - **The browser does the tracking.** The page reads the room's datapackage checksums, loads the matching world bundle, and runs the unmodified `tracker.apworld` in a Web Worker. Game data never passes through kalapana's server.
-- **The server keeps a catalog of world bundles.** A small Node service (no npm dependencies) fetches the curated Archipelago-index at startup and when an admin POSTs `/admin/refresh`. It downloads every locked apworld version and analyzes each new one. It then publishes `catalog.json`, which maps each game and datapackage checksum to a precompiled bundle.
+- **The server keeps a catalog of world bundles.** A small Node service (no npm dependencies) fetches the curated Archipelago-index at startup and when an admin POSTs `/admin/refresh`. It downloads every locked apworld version and analyzes each new one. It then publishes a catalog, which for each Archipelago version maps each game and datapackage checksum to a precompiled bundle.
 - **Apworld analysis is sandboxed.** Analyzing an apworld means importing it, which runs arbitrary Python. Each import runs in a child Node process with Pyodide under Node's permission model: no network, no child processes, no environment, and file writes only in its own job directory.
 - **Several pods share one data directory.** CephFS in production. A renewable lease file ensures only one pod processes apworlds at a time; everything else is atomic writes.
-- **The image pins its inputs.** Archipelago (matching the index's `archipelago_version`), Pyodide, UT and a few wheels are all pinned by sha256. GitLab CI builds it with buildah, like puna.
+- **The image pins its inputs.** The Archipelago versions the index describes, Pyodide, UT and a few wheels are all pinned by sha256. GitLab CI builds it with buildah, like puna.
 
 ## What the spikes established
 
@@ -54,36 +54,38 @@ flowchart LR
   - the web app;
   - the vendored Pyodide runtime at `/runtime/pyodide-<version>/`;
   - core and world bundles at `/bundles/...`, named by content key and immutable;
-  - `catalog.json`;
+  - the catalog, at `/catalog-v2.json`;
   - health endpoints and the admin endpoints.
 
   Text assets are compressed with brotli or gzip on first request and cached in memory. Zips are served as-is.
 - **Refresh pipeline** (`server/refresh.mjs`). Any pod can request a refresh; it leaves a request file in the data directory. The pod holding the lease processes requests until none remain:
-  1. **Core bundle:** build it if the current key has none. The key covers the pinned inputs and kalapana's runtime and analyzer code.
-  2. **Tracker:** analyze the pinned `tracker.apworld`, then build the pinned `tracker_addons.apworld` against it. The addons are optional: if they fail, the failure is recorded and the catalog has no `trackerAddons`.
-  3. **Index:** download the tarball and parse it in the sandbox with `tomllib`. Refuse to continue if its `archipelago_version` differs from the image's.
-  4. **Resolve versions** with the lobby's rules: skip disabled worlds, take supported worlds from the AP source, and map each version to a `local` file, its own `url`, or `default_url` with `{{version}}` substituted.
-  5. **Download** anything missing, verifying the sha256 from `index.lock` when present. Store files as `apworlds/<sha256>.apworld`.
-  6. **Analyze** every apworld without a cached result.
-  7. **Publish** `catalog.json` and `last-refresh.json`, the summary with failures.
+  1. **Core bundles:** for each pinned Archipelago version (a "base"), build one if the current key has none. The key covers that base's pinned inputs and kalapana's runtime and analyzer code.
+  2. **Tracker:** on each base, analyze the pinned `tracker.apworld`, then build the pinned `tracker_addons.apworld` against it. The addons are optional: if they fail, the failure is recorded and that base has no `trackerAddons`.
+  3. **Index:** download the tarball and parse it in the sandbox with `tomllib`. Continue with the bases both the image and the index have. One only the index has is recorded as a failure, and the refresh stops if they have none in common.
+  4. **Resolve versions** for each base with the lobby's rules (`server/index-bases.mjs`): apply `[base]` overrides and the `[releases]` bounds, skip disabled worlds, take supported worlds from the AP source, and map each version to a `local` file, its own `url`, or `default_url` with `{{version}}` substituted.
+  5. **Download** anything missing, once however many bases share it, verifying the sha256 from `index.lock` when present. Store files as `apworlds/<sha256>.apworld`.
+  6. **Analyze** every apworld without a cached result, one base at a time in the order `deploy/inputs.json` lists them, publishing the catalog after each.
+  7. **Publish** `last-refresh.json`, the summary with failures.
 - **Analyzer** (`server/sandbox.mjs`, `analyzer/`). Each task is a child `node --permission` process running Pyodide:
   - **`build_core`** builds `core.zip` (precompiled) and `core-src.zip` (sources, for the analyzer), then smoke-tests importing `worlds`, `CommonClient` and `Generate`.
   - **`analyze_world`** imports one world alone. It records every registered game's datapackage checksum, whether UT needs a YAML (`ut_can_gen_without_yaml`), whether UT is disabled, whether the map needs an external poptracker pack, and which Pyodide packages the world imported. It then writes a reproducible precompiled bundle.
-  - **`analyze_addon`** builds Universal Tracker Addons, which registers extra tracker commands (`/next_progression`, `/get_depth`, `/nearest_locations`, `/glp`, `/get_regions`, `/manually_collects`, `/locations_in_logic`) rather than World classes. It unpacks the tracker's bundle first, since the addons import `worlds.tracker`, imports `worlds.tracker_addons` directly, and writes a precompiled bundle. Its cache key covers the addons file, the tracker build and this task. World analyses never load the addons, so neither the addons input nor this task is part of their key, and pinning a new addons release rebuilds only the addons.
-- **Caching.** Completed analyses, including failures, are cached under a key that combines the apworld sha256 with a hash of the analyzer's context: the pinned inputs, the analyzer tasks and the stubs it imports. Crashes and timeouts aren't cached, so they are retried. Changing the analyzer therefore retries earlier failures, and bundle URLs change with it. Changing browser-only modules (the bridge and the WebSocket shim) rebuilds only the core bundle.
+  - **`analyze_addon`** builds Universal Tracker Addons, which registers extra tracker commands (`/next_progression`, `/get_depth`, `/nearest_locations`, `/glp`, `/get_regions`, `/manually_collects`, `/locations_in_logic`) rather than World classes. It unpacks the tracker's bundle first, since the addons import `worlds.tracker`, imports `worlds.tracker_addons` directly, and writes a precompiled bundle. Its cache key covers the addons file, the tracker build and this task. World analyses never load the tracker or the addons, so neither input is part of their key, nor is this task. Pinning a new tracker rebuilds only the tracker and addons, and new addons only themselves.
+- **Caching.** Completed analyses, including failures, are cached under a key that combines the apworld sha256 with a hash of the analyzer's context: the base's pinned inputs other than the tracker and addons, the analyzer tasks and the stubs it imports. Crashes and timeouts aren't cached, so they are retried. Changing the analyzer therefore retries earlier failures, and bundle URLs change with it. Changing browser-only modules (the bridge and the WebSocket shim) rebuilds only the core bundle.
 
 ### Browser
 
 - **Page** (`web/app.mjs`):
-  1. Load `catalog.json`.
+  1. Load the catalog.
   2. On Connect, open a short `wss://` probe and read `RoomInfo`. If the room has more than one game, send a tracker `Connect` to learn the slot's game from `Connected.slot_info`. A refused slot or password is reported here.
-  3. Choose the newest catalog entry whose checksum matches the room's checksum for that game.
+  3. Choose the Archipelago version, then its newest catalog entry whose checksum matches the room's checksum for that game.
   4. If the entry needs a YAML, require one; if its map needs an external pack, offer an optional upload.
   5. Start the worker.
 
   The page follows puna's look, with its light, dark and system theme selector. Server, slot and password are kept in localStorage so a reload doesn't clear them. The last 10 distinct combinations that connected are offered in a Recent menu.
 
   While a tracker runs, Connect becomes Disconnect. Disconnecting terminates the worker, so no Python state, uploaded file or map image carries over to the next room, slot or game, and the next Connect boots a fresh worker (about 2 seconds with the runtime cached). Picking a different Recent entry while tracking disconnects and connects to it; while idle it only fills the fields. A room check still in flight is ignored if the details change before it answers.
+
+  **Archipelago version.** The selector defaults to Auto, which uses the version the room was generated with (`generator_version` in `RoomInfo`). When the catalog doesn't have that version, the room doesn't say, or no entry there matches the room's checksum, Auto uses the newest version with a match and shows a notice that logic may differ. Choosing a version uses only that one; changing it while tracking checks the room again. An override is remembered with the connection and its Recent entry, and a link with `?address=` starts on Auto. `web/bases.mjs` holds these rules.
 
   **Using my apworld.** The page always offers "Use my apworld…", to the right of Recent. When the catalog matches the room, the player can ignore it; otherwise it is the way forward. A chosen file takes precedence over the catalog, so a player can track with a newer apworld whose datapackage matches but whose logic differs. The choice survives edits to the connection details and is cleared by picking another Recent connection, which is usually another game. Choosing a file checks the room once a server and slot are filled in, and removing one after a room check goes back to the catalog; either leaves a running tracker first: the worker loads the runtime and the file, and `world_info.inspect_upload` (the same unpacking and description code the analyzer uses) reports its worlds. The page accepts it only if one of those worlds is the slot's game with the room's datapackage checksum, then asks for a YAML or pack as usual, and the same worker goes on to track. Every vendored Pyodide package is loaded, since an upload hasn't been analyzed. `spikes/07-kalapana/upload.mjs` covers a matching apworld (whether or not the catalog also matches), the catalog without an apworld, the wrong game, a changed datapackage, a malformed archive and a CSP probe.
 
@@ -120,7 +122,8 @@ flowchart LR
 ### Shared data directory
 
 ```
-catalog.json                  published catalog
+catalog-v2.json               published catalog
+catalog.json                  the last schema 1 catalog, used once to start a new catalog from
 last-refresh.json             summary of the last published refresh, including failures
 refresh.lease                 lease file (owner, expiry)
 refresh-requested.json        pending refresh request
@@ -136,24 +139,28 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
 
 ```json
 {
-  "schema": 1,
-  "archipelagoVersion": "0.6.7",
+  "schema": 2,
   "pyodide": { "version": "0.29.4", "base": "/runtime/pyodide-0.29.4/" },
-  "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },
-  "tracker": { "version": "0.3.8", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"] },
-  "trackerAddons": { "version": "0.1.4", "bundle": "/bundles/worlds/<key>.zip", "packages": [] },
   "kalapanaVersion": "0.1.0+abc1234",
-  "games": {
-    "TUNIC": [
-      { "module": "tunic", "version": "0.6.7", "source": "core", "checksum": "c2cfbd...",
-        "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"], "needsYaml": false,
-        "disableUt": false, "map": { "externalPack": true, "internalPack": false } }
-    ]
+  "bases": {
+    "0.6.8": {
+      "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },
+      "tracker": { "version": "0.3.8", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"] },
+      "trackerAddons": { "version": "0.1.4", "bundle": "/bundles/worlds/<key>.zip", "packages": [] },
+      "games": {
+        "TUNIC": [
+          { "module": "tunic", "version": "0.6.8", "source": "core", "checksum": "427183...",
+            "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"], "needsYaml": false,
+            "disableUt": false, "map": { "externalPack": true, "internalPack": false } }
+        ]
+      }
+    },
+    "0.6.7": { "…": "the same for Archipelago 0.6.7" }
   }
 }
 ```
 
-**Publishing in two steps.** A new image serves its page as soon as its pod starts, but a refresh can take many minutes. So once the new core, tracker and tracker addons bundles are ready, the refresh first republishes the existing catalog pointing at them, keeping its games, and publishes the full catalog at the end. The early step is skipped when the pinned Archipelago or Pyodide version changed, since world bundles are compiled for those.
+**Publishing in two steps.** A new image serves its page as soon as its pod starts, but a refresh can take many minutes. So once the new core, tracker and tracker addons bundles are ready, the refresh first republishes the existing catalog pointing at them, keeping its games, and publishes each base's games as that base finishes. World bundles are made for an Archipelago and Pyodide version, so the early step leaves out bases the image no longer has, and is skipped when Pyodide changed. A base that is new to the image appears once its games are analyzed.
 
 **Checksum ambiguity.** Entries are sorted newest first. A datapackage checksum only covers item and location names and ids, so versions that changed logic without renaming anything share a checksum (ANIMAL WELL 0.5.0 and 0.5.2 do). The browser takes the newest match. That may not be the version the room generated with; the room's apworld version isn't available anywhere the browser can see.
 

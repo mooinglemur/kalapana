@@ -27,6 +27,7 @@ try:
     write_result({
         "ok": True,
         "archipelago_version": index["archipelago_version"],
+        "bases": sorted(index.get("bases", {})),
         "index_dir": index_dir,
         "worlds": worlds,
         "lock": lock,

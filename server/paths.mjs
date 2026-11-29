@@ -8,7 +8,9 @@ export const ANALYZER_VERSION = 1;
 const data = (...parts) => join(config.dataDir, ...parts);
 
 export const paths = {
-  catalog: () => data("catalog.json"),
+  // Named by schema, so that during a rollout pods of the previous image keep reading their own.
+  catalog: () => data("catalog-v2.json"),
+  catalogV1: () => data("catalog.json"),
   lastRefresh: () => data("last-refresh.json"),
   lastRefreshWithChanges: () => data("last-refresh-with-changes.json"),
   refreshRequest: () => data("refresh-requested.json"),

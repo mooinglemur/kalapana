@@ -1,5 +1,6 @@
 // Page logic: find the room's game and matching world bundle, collect any files the world needs,
 // run the tracker in a worker, and render what it reports.
+import { AUTO, archipelagoVersions, findEntries, roomVersion, uploadBase } from "./bases.mjs";
 import { loadDatapackages, saveDatapackage } from "./datapackage-cache.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -9,6 +10,7 @@ const $ = (id) => document.getElementById(id);
 const ui = (window.kalapanaState = {
   phase: "loading",
   entry: null,
+  base: null,
   bootTimings: null,
   connection: { state: "idle", text: "" },
   trackerLines: [],
@@ -29,6 +31,8 @@ let worker = null;
 // newer apworld with the same datapackage but different logic can be used. Cleared by picking another
 // Recent connection, which is usually another game.
 let apworldFile = null;
+// AUTO, or the Archipelago version the player chose. Remembered with the connection.
+let archipelagoChoice = AUTO;
 const images = new Map();
 const markerNodes = new Map();
 let markerBorder = 8;
@@ -59,14 +63,21 @@ function store(key, value) {
 }
 
 function currentFields() {
-  return { address: serverAddress.trim(), slot: $("slot").value.trim(), password: $("password").value };
+  return { address: serverAddress.trim(), slot: $("slot").value.trim(), password: $("password").value, archipelago: archipelagoChoice };
 }
 
-function fillFields({ address = "", slot = "", password = "" }) {
+// A remembered version may be gone from the catalog, which might not have loaded yet.
+function setArchipelagoChoice(choice) {
+  archipelagoChoice = !catalog || Object.hasOwn(catalog.bases, choice) ? choice : AUTO;
+  $("archipelago").value = archipelagoChoice;
+}
+
+function fillFields({ address = "", slot = "", password = "", archipelago = AUTO }) {
   serverAddress = address;
   showAddress();
   $("slot").value = slot;
   $("password").value = password;
+  setArchipelagoChoice(archipelago);
   store(STORAGE_KEYS.fields, currentFields());
 }
 
@@ -229,7 +240,7 @@ function probeUrl(url, slot, password) {
           roomInfo = packet;
           const games = (packet.games ?? []).filter((game) => game !== "Archipelago");
           if (games.length === 1) return finish(resolve, { roomInfo, game: games[0] });
-          const [major, minor, build] = catalog.archipelagoVersion.split(".").map(Number);
+          const [major, minor, build] = archipelagoVersions(catalog)[0].split(".").map(Number);
           socket.send(JSON.stringify([{
             cmd: "Connect",
             password,
@@ -345,7 +356,17 @@ function onSubmit(event) {
   else onConnect();
 }
 
-const runtimeInfo = () => ({ pyodide: catalog.pyodide, core: catalog.core, tracker: catalog.tracker, trackerAddons: catalog.trackerAddons });
+function runtimeInfo() {
+  const { core, tracker, trackerAddons } = catalog.bases[pending.base];
+  return { pyodide: catalog.pyodide, core, tracker, trackerAddons };
+}
+
+// Shows which Archipelago version Auto settled on, and why when it isn't the room's own.
+function showBase(base = null, notice = null) {
+  $("archipelago").options[0].textContent = base && archipelagoChoice === AUTO ? `Auto (${base})` : "Auto";
+  $("base-notice").textContent = notice ?? "";
+  $("base-notice").hidden = !notice;
+}
 
 function discardWorker() {
   worker?.terminate();
@@ -413,6 +434,7 @@ function onInspected(result) {
   };
   pending.entry = entry;
   pending.description = `${game}${entry.version ? ` ${entry.version}` : ""} from ${name}`;
+  showBase(pending.base, pending.notice);
   ui.entry = entry;
   if (entry.needsYaml || entry.map?.externalPack) return askForFiles(entry);
   startTracking().catch((err) => setStatus("down", err.message, { error: true }));
@@ -429,6 +451,7 @@ function abandonCheckedRoom() {
   pending = null;
   ui.entry = null;
   ui.phase = "ready";
+  showBase();
   $("files").hidden = true;
   $("connect").disabled = false;
   setStatus("idle", "The connection details changed. Connect again to check them.");
@@ -444,6 +467,7 @@ async function onConnect() {
   discardWorker();
   // Files picked for an earlier room may belong to a different game.
   pending = null;
+  showBase();
   $("files").hidden = true;
   $("yaml").value = "";
   $("pack").value = "";
@@ -452,20 +476,28 @@ async function onConnect() {
     const { url, roomInfo, game } = await probe(address, slot, password || null);
     if (attempt !== checkAttempt) return;
     const checksum = roomInfo.datapackage_checksums?.[game];
+    const choice = archipelagoChoice;
+    const reported = roomVersion(roomInfo);
     pending = {
-      url, address, slot, password: password || null, game, checksum, entry: null, description: game,
+      url, address, slot, password: password || null, choice, game, checksum, entry: null, description: game,
       checksums: roomInfo.datapackage_checksums ?? {},
     };
 
-    if (apworldFile) return await inspectUpload(attempt);
-    const candidates = catalog.games[game] ?? [];
-    const matches = candidates.filter((candidate) => candidate.checksum === checksum);
-    if (!matches.length) {
-      if (!candidates.length) throw new Error(`${game} isn't in the tracker catalog. If you have its apworld, you can use it instead.`);
-      // The catalog lists newest first; people read version lists oldest first.
-      const known = [...new Set(candidates.map((candidate) => candidate.version))].reverse().join(", ");
-      throw new Error(`No ${game} version in the catalog matches this room's datapackage (${String(checksum).slice(0, 12)}…). Known versions: ${known}. If you have the apworld the room was generated with, you can use it instead.`);
+    if (apworldFile) {
+      const { base, notice } = uploadBase(catalog, { choice, reported });
+      pending.base = base;
+      pending.notice = notice;
+      return await inspectUpload(attempt);
     }
+    const { base, matches, notice, known } = findEntries(catalog, { choice, reported, game, checksum });
+    if (!base) {
+      const where = choice === AUTO ? "" : ` for Archipelago ${choice}`;
+      const other = choice === AUTO ? "" : " Auto also tries the other Archipelago versions.";
+      if (!known.length) throw new Error(`${game} isn't in the tracker catalog${where}.${other} If you have its apworld, you can use it instead.`);
+      throw new Error(`No ${game} version in the catalog${where} matches this room's datapackage (${String(checksum).slice(0, 12)}…). Known versions: ${known.join(", ")}.${other} If you have the apworld the room was generated with, you can use it instead.`);
+    }
+    pending.base = base;
+    pending.notice = notice;
     // The catalog sorts each game's versions newest first, numerically, so this is the latest match.
     const entry = matches[0];
     if (entry.disableUt) throw new Error(`The author of ${game} has asked Universal Tracker not to track it.`);
@@ -474,6 +506,7 @@ async function onConnect() {
     ui.entry = entry;
     const sameData = matches.length > 1 ? ` (${matches.length} versions share this datapackage; using the newest)` : "";
     pending.description = `${game} ${entry.version}${sameData}`;
+    showBase(base, notice);
     if (entry.needsYaml || entry.map?.externalPack) return askForFiles(entry);
     await startTracking();
   } catch (err) {
@@ -500,7 +533,9 @@ async function startTracking() {
   const pack = packFile ? await fileEntry(packFile) : null;
 
   resetView({ clearLog: true });
+  showBase(pending.base, pending.notice);
   ui.entry = entry;
+  ui.base = pending.base;
   for (const id of LOCKED_WHILE_TRACKING) $(id).disabled = true;
   $("connect").textContent = "Disconnect";
   $("connect").disabled = false;
@@ -545,6 +580,7 @@ function resetView({ clearLog = false } = {}) {
   images.clear();
   markerNodes.clear();
   markerBorder = 8;
+  showBase();
   $("files").hidden = true;
   $("tracker-lines").replaceChildren();
   $("labels").replaceChildren();
@@ -671,7 +707,7 @@ function onWorkerMessage({ data }) {
     case "connection":
       setStatus(message.state, message.text);
       if (message.state === "up" && pending) {
-        rememberSuccess({ address: pending.address, slot: pending.slot, password: pending.password ?? "", game: message.game ?? pending.game });
+        rememberSuccess({ address: pending.address, slot: pending.slot, password: pending.password ?? "", archipelago: pending.choice, game: message.game ?? pending.game });
       }
       break;
     case "log":
@@ -802,6 +838,11 @@ $("apworld-clear").addEventListener("click", () => {
   // After a Disconnect there is nothing to switch back from, so removing only clears the choice.
   if (isTracking() || pending) recheckWithChoice();
 });
+$("archipelago").addEventListener("change", (event) => {
+  setArchipelagoChoice(event.target.value);
+  store(STORAGE_KEYS.fields, currentFields());
+  if (isTracking() || pending || ui.phase === "checking") recheckWithChoice();
+});
 $("connect-form").addEventListener("submit", onSubmit);
 for (const id of ["address", "slot", "password"]) {
   $(id).addEventListener("input", () => {
@@ -833,15 +874,17 @@ function source(href, text) {
 }
 
 function showVersions() {
+  const versions = archipelagoVersions(catalog);
+  const { tracker, trackerAddons } = catalog.bases[versions[0]];
   const parts = [
     source(SOURCES.kalapana, "kalapana"),
     catalog.kalapanaVersion ? ` ${catalog.kalapanaVersion}` : null,
     " · ",
     source(SOURCES.archipelago, "Archipelago"),
-    ` ${catalog.archipelagoVersion} · `,
+    ` ${versions.join(", ")} · `,
     source(SOURCES.tracker, "Universal Tracker"),
-    ` ${catalog.tracker.version} · `,
-    ...(catalog.trackerAddons ? [source(SOURCES.tracker, "Tracker Addons"), ` ${catalog.trackerAddons.version} · `] : []),
+    ` ${tracker.version} · `,
+    ...(trackerAddons ? [source(SOURCES.tracker, "Tracker Addons"), ` ${trackerAddons.version} · `] : []),
     source(SOURCES.pyodide, "Pyodide"),
     ` ${catalog.pyodide.version}`,
   ];
@@ -864,7 +907,8 @@ const ADDON_NAME_COMMANDS = { "/glp": "logical_path", "/nearest_locations": "reg
 
 function nameListFor(command) {
   const lower = command.toLowerCase();
-  const list = NAME_COMMANDS[lower] ?? (catalog?.trackerAddons ? ADDON_NAME_COMMANDS[lower] : undefined);
+  const addons = pending && catalog.bases[pending.base]?.trackerAddons;
+  const list = NAME_COMMANDS[lower] ?? (addons ? ADDON_NAME_COMMANDS[lower] : undefined);
   return list && commandNames?.[list];
 }
 const SUGGESTIONS_MAX = 100;
@@ -987,16 +1031,22 @@ if (params.has("slot")) $("slot").value = params.get("slot");
 if (params.has("address")) {
   serverAddress = params.get("address");
   showAddress();
+  // An override belongs to the last room, which this link may not be for.
+  setArchipelagoChoice(AUTO);
 }
 renderRecent();
 
 try {
-  const response = await fetch("/catalog.json", { cache: "no-cache" });
+  const response = await fetch("/catalog-v2.json", { cache: "no-cache" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   catalog = await response.json();
+  const versions = archipelagoVersions(catalog);
+  $("archipelago").append(...versions.map((version) => new Option(version, version)));
+  setArchipelagoChoice(archipelagoChoice);
   showVersions();
   ui.phase = "ready";
-  setStatus("idle", `Ready: ${Object.keys(catalog.games).length} games available for Archipelago ${catalog.archipelagoVersion}.`);
+  const games = new Set(versions.flatMap((version) => Object.keys(catalog.bases[version].games)));
+  setStatus("idle", `Ready: ${games.size} games available for Archipelago ${versions.join(" and ")}.`);
   $("connect").disabled = false;
 } catch {
   setStatus("down", "The tracker catalog isn't available yet. Try again in a few minutes.", { error: true });

@@ -38,13 +38,29 @@ async function extract(archive, flags, into) {
   await run("tar", [flags, archive, "-C", into, "--strip-components=1"]);
 }
 
-await mkdir(dest, { recursive: true });
+async function fetchWheels(wheels, into) {
+  await mkdir(into, { recursive: true });
+  for (const wheel of wheels) {
+    const name = basename(new URL(wheel.url).pathname);
+    console.log(`  ${name}`);
+    await writeFile(join(into, name), await download(wheel.url, wheel.sha256));
+  }
+}
 
-console.log(`archipelago ${inputs.archipelago.version}`);
-const apArchive = join(dest, "archipelago.tar.gz");
-await writeFile(apArchive, await download(inputs.archipelago.url, inputs.archipelago.sha256));
-await extract(apArchive, "-xzf", join(dest, "archipelago"));
-await rm(apArchive);
+await mkdir(dest, { recursive: true });
+const archipelagoDir = join(dest, "archipelago");
+const wheelDir = join(dest, "wheels");
+await rm(archipelagoDir, { recursive: true, force: true });
+await rm(wheelDir, { recursive: true, force: true });
+
+for (const archipelago of inputs.archipelago) {
+  console.log(`archipelago ${archipelago.version}`);
+  const archive = join(dest, "archipelago.tar.gz");
+  await writeFile(archive, await download(archipelago.url, archipelago.sha256));
+  await extract(archive, "-xzf", join(archipelagoDir, archipelago.version));
+  await rm(archive);
+  await fetchWheels(archipelago.wheels, join(wheelDir, archipelago.version));
+}
 
 console.log(`pyodide ${inputs.pyodide.version}`);
 const pyodideArchive = join(dest, "pyodide-core.tar.bz2");
@@ -83,14 +99,8 @@ if (inputs.trackerAddons) {
   await writeFile(join(dest, "tracker_addons.apworld"), await download(inputs.trackerAddons.url, inputs.trackerAddons.sha256));
 }
 
-const wheelDir = join(dest, "wheels");
-await rm(wheelDir, { recursive: true, force: true });
-await mkdir(wheelDir, { recursive: true });
-for (const wheel of inputs.wheels) {
-  const name = basename(new URL(wheel.url).pathname);
-  console.log(`  ${name}`);
-  await writeFile(join(wheelDir, name), await download(wheel.url, wheel.sha256));
-}
+console.log("wheels");
+await fetchWheels(inputs.wheels, join(wheelDir, "common"));
 
 // Pure-Python packages published only as source, such as a git commit a world requires. Only the
 // package directory is kept.

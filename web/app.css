@@ -511,6 +511,13 @@ button:disabled, input:disabled { opacity: 0.6; cursor: default; }
   font-family: var(--mono);
 }
 
+/* The stacked form leaves too little height on a phone for the list to fill, so the page scrolls instead. */
+@media (max-width: 40rem) {
+  body { height: auto; min-height: 100dvh; }
+  .lines,
+  .map-frame { flex: none; height: 50dvh; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }

@@ -1,9 +1,28 @@
 {
-  "archipelago": {
-    "version": "0.6.7",
-    "url": "https://codeload.github.com/ArchipelagoMW/Archipelago/tar.gz/refs/tags/0.6.7",
-    "sha256": "5310385792dced7efe74ae124a49cc0ded0adfa5a1c1daa0a5f0cc7dbc4bbd4e"
-  },
+  "archipelago": [
+    {
+      "version": "0.6.8",
+      "url": "https://codeload.github.com/ArchipelagoMW/Archipelago/tar.gz/refs/tags/0.6.8",
+      "sha256": "2e957e6cd466d311a3db05f71d4a7525c71858ddfe0eebb7465380a1fa80c3ff",
+      "wheels": [
+        {
+          "url": "https://files.pythonhosted.org/packages/ec/73/6fd0bb9ce84138c3857f12e9de63bc901852975a092d545f18087a204aa2/platformdirs-4.10.1-py3-none-any.whl",
+          "sha256": "0e4eff26be2d75293977f7cddc153fd9b8eaa7fb0c7b64ffe4076cb443117443"
+        }
+      ]
+    },
+    {
+      "version": "0.6.7",
+      "url": "https://codeload.github.com/ArchipelagoMW/Archipelago/tar.gz/refs/tags/0.6.7",
+      "sha256": "5310385792dced7efe74ae124a49cc0ded0adfa5a1c1daa0a5f0cc7dbc4bbd4e",
+      "wheels": [
+        {
+          "url": "https://files.pythonhosted.org/packages/63/d7/97f7e3a6abb67d8080dd406fd4df842c2be0efaf712d1c899c32a075027c/platformdirs-4.9.4-py3-none-any.whl",
+          "sha256": "68a9a4619a666ea6439f2ff250c12a853cd1cbd5158d258bd824a7df6be2f868"
+        }
+      ]
+    }
+  ],
   "pyodide": {
     "version": "0.29.4",
     "url": "https://github.com/pyodide/pyodide/releases/download/0.29.4/pyodide-core-0.29.4.tar.bz2",
@@ -33,10 +52,6 @@
     {
       "url": "https://files.pythonhosted.org/packages/c9/75/aad85817266ac5285c93391711d231ca63e9ae7d42cd3ca37549e24ebe52/schema-0.7.8-py2.py3-none-any.whl",
       "sha256": "00bd977fadc7d9521bf289850cd8a8aa5f4948f575476b8daaa5c1b57af2dce1"
-    },
-    {
-      "url": "https://files.pythonhosted.org/packages/63/d7/97f7e3a6abb67d8080dd406fd4df842c2be0efaf712d1c899c32a075027c/platformdirs-4.9.4-py3-none-any.whl",
-      "sha256": "68a9a4619a666ea6439f2ff250c12a853cd1cbd5158d258bd824a7df6be2f868"
     },
     {
       "url": "https://files.pythonhosted.org/packages/18/67/36e9267722cc04a6b9f15c7f3441c2363321a3ea07da7ae0c0707beb2a9c/typing_extensions-4.15.0-py3-none-any.whl",

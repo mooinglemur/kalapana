@@ -1,4 +1,5 @@
-"""Builds the Archipelago core bundles from the pinned AP source mounted at /apsrc.
+"""Builds the core bundles for one Archipelago version, from its source mounted at /apsrc. Wheels every
+version shares are at /wheels, and the ones only this version pins at /apwheels.
 
 core-src.zip keeps .py sources for the analyzer; core.zip holds precompiled .pyc for browsers.
 Both contain AP's core modules under ap/, and vendored wheels, source packages and kalapana's runtime
@@ -46,11 +47,12 @@ def core_files():
 
 
 def site_package_files():
-    for wheel in sorted(os.listdir("/wheels")):
-        with zipfile.ZipFile(os.path.join("/wheels", wheel)) as archive:
-            for info in archive.infolist():
-                if not info.is_dir() and ".dist-info/" not in info.filename:
-                    yield f"site-packages/{info.filename}", archive.read(info)
+    for wheel_dir in ("/wheels", "/apwheels"):
+        for wheel in sorted(os.listdir(wheel_dir)):
+            with zipfile.ZipFile(os.path.join(wheel_dir, wheel)) as archive:
+                for info in archive.infolist():
+                    if not info.is_dir() and ".dist-info/" not in info.filename:
+                        yield f"site-packages/{info.filename}", archive.read(info)
     # Source packages keep their data files, not just their modules.
     for package in sorted(os.listdir("/sources")):
         root = os.path.join("/sources", package)

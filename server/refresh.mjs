@@ -5,9 +5,10 @@ import { execFile } from "node:child_process";
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
-import { buildCatalog, catalogWithRuntime } from "./catalog.mjs";
+import { buildBase, buildCatalog, catalogWithRuntimes, upgradeCatalog } from "./catalog.mjs";
 import { config } from "./config.mjs";
 import { exists, publishDirectory, readJson, writeFileAtomic } from "./fsutil.mjs";
+import { indexBases, worldForBase } from "./index-bases.mjs";
 import { Lease } from "./lease.mjs";
 import { log } from "./log.mjs";
 import { ANALYZER_VERSION, paths } from "./paths.mjs";
@@ -85,9 +86,11 @@ function recordFailure(item, error) {
   status.counts.failed = (status.counts.failed ?? 0) + 1;
   const lines = String(error).trim().split("\n");
   const summary = lines[lines.length - 1].slice(0, 500);
-  log(`failed: ${item.module} ${item.version}: ${summary}`);
+  // Set for failures specific to one Archipelago version.
+  const archipelago = item.archipelago;
+  log(`failed: ${item.module} ${item.version}${archipelago ? ` on Archipelago ${archipelago}` : ""}: ${summary}`);
   if (status.failures.length < MAX_FAILURES_REPORTED) {
-    status.failures.push({ module: item.module, version: item.version, error: summary });
+    status.failures.push({ module: item.module, version: item.version, archipelago, error: summary });
   }
 }
 
@@ -115,63 +118,36 @@ async function refreshOnce(lease) {
   const started = Date.now();
   log("refresh started");
   try {
-    status.phase = "core";
-    const core = await ensureCore(work);
-
-    const context = await analysisContext();
-    const withAnalysisKey = (item) => Object.assign(item, { analysisKey: sha256(`${context}:${item.key}`) });
-
-    status.phase = "tracker";
-    const trackerFile = join(config.vendorDir, "tracker.apworld");
-    const tracker = withAnalysisKey({
-      kind: "apworld",
-      module: "tracker",
-      version: config.inputs.tracker.version,
-      key: sha256(await readFile(trackerFile)),
-      file: trackerFile,
-    });
-    tracker.analysis = await ensureAnalysis(tracker, core, work);
-    if (!tracker.analysis.ok) throw new Error(`tracker.apworld failed analysis: ${tracker.analysis.error}`);
-
-    log(`tracker ${tracker.version} ready`);
-
-    // Optional: without the addons the tracker still works, just without their commands.
-    let trackerAddons = null;
-    if (config.inputs.trackerAddons) {
-      status.phase = "tracker addons";
-      const addonsFile = join(config.vendorDir, "tracker_addons.apworld");
-      const addonTask = await readFile(join(config.analyzerDir, "tasks", ADDON_TASK_FILE));
-      const addons = withAnalysisKey({
-        kind: "addon",
-        module: "tracker_addons",
-        version: config.inputs.trackerAddons.version,
-        // The addons load against this tracker build and are analyzed by their own task, so both are part of the key.
-        key: sha256(`${sha256(await readFile(addonsFile))}:${tracker.analysisKey}:${sha256(addonTask)}`),
-        file: addonsFile,
-        trackerAnalysisKey: tracker.analysisKey,
-      });
-      addons.analysis = await ensureAnalysis(addons, core, work);
-      if (addons.analysis.ok) {
-        trackerAddons = addons;
-        log(`tracker addons ${addons.version} ready`);
-      } else {
-        recordFailure(addons, addons.analysis.error);
-      }
-    }
-    await publishRuntime(lease, core, tracker, trackerAddons);
+    const runtimes = {};
+    for (const { version } of config.inputs.archipelago) runtimes[version] = await buildRuntime(version, work);
+    // Sections for the catalog, starting from the ones a previous refresh published.
+    const bases = await publishRuntimes(lease, runtimes);
 
     status.phase = "index";
     const indexStarted = Date.now();
     const indexRoot = await fetchIndex(work);
     const parsed = await runTask("parse_index", { jobDir: join(work, "parse-index"), mounts: { "/index": indexRoot } });
     if (!parsed.ok) throw new Error(`index parse failed: ${parsed.error}`);
-    if (parsed.archipelago_version !== config.inputs.archipelago.version) {
-      throw new Error(`index targets Archipelago ${parsed.archipelago_version}, but this image has ${config.inputs.archipelago.version}`);
+    const described = indexBases(parsed);
+    const versions = Object.keys(runtimes).filter((version) => described.includes(version));
+    if (!versions.length) {
+      throw new Error(`index describes Archipelago ${described.join(", ")}, but this image has ${Object.keys(runtimes).join(", ")}`);
+    }
+    for (const version of described) {
+      if (!runtimes[version]) recordFailure({ module: "archipelago", version }, "the index describes this version, but this image doesn't have it");
+    }
+    for (const version of Object.keys(runtimes)) {
+      if (versions.includes(version)) continue;
+      log(`the index no longer describes Archipelago ${version}; leaving it out of the catalog`);
+      delete bases[version];
     }
     for (const [file, error] of Object.entries(parsed.errors)) recordFailure({ module: file, version: "-" }, error);
-    const items = resolveItems(parsed, indexRoot);
+    const { items, releases } = resolveItems(parsed, indexRoot, versions);
     Object.assign(status.counts, { versions: items.length, downloaded: 0, analyzed: 0, cached: 0 });
-    log(`index: ${Object.keys(parsed.worlds).length} worlds, ${items.length} versions to process (${secondsSince(indexStarted)}s)`);
+    log(
+      `index: ${Object.keys(parsed.worlds).length} worlds, ${items.length} versions to process on Archipelago ${versions.join(" and ")}`,
+      `(${secondsSince(indexStarted)}s)`,
+    );
 
     status.phase = "download";
     const downloadStarted = Date.now();
@@ -179,66 +155,74 @@ async function refreshOnce(lease) {
     const downloadLimit = limiter(config.downloadConcurrency);
     let downloadsChecked = 0;
     const stopDownloadProgress = logProgress(
-      () => `downloading: ${downloadsChecked}/${items.length} checked, ${status.counts.downloaded} new, ${status.counts.failed ?? 0} failed`,
+      () => `downloading: ${downloadsChecked}/${releases.length} checked, ${status.counts.downloaded} new, ${status.counts.failed ?? 0} failed`,
     );
     try {
       await Promise.all(
-        items.map((item) =>
+        releases.map((release) =>
           downloadLimit(async () => {
+            if (lease.lost) return;
             try {
-              // Core worlds come from the AP source in the image.
-              if (item.error || item.kind === "core" || lease.lost) return;
-              try {
-                await ensureDownloaded(item, unlocked);
-              } catch (err) {
-                item.error = err.message;
-              }
-              if (item.error) recordFailure(item, item.error);
+              if (!release.error) await ensureDownloaded(release, unlocked);
+            } catch (err) {
+              release.error = err.message;
             } finally {
               downloadsChecked++;
             }
+            if (release.error) recordFailure(release, release.error);
           }),
         ),
       );
     } finally {
       stopDownloadProgress();
     }
+    if (lease.lost) throw new Error("the refresh lease was lost to another pod");
     await writeFileAtomic(paths.unlockedDownloads(), JSON.stringify(unlocked, null, 1));
     log(`downloads done: ${status.counts.downloaded} new, ${status.counts.failed ?? 0} failed (${secondsSince(downloadStarted)}s)`);
 
-    status.phase = "analyze";
-    const analyzeStarted = Date.now();
-    const toAnalyze = items.filter((item) => !item.error);
-    const analyzeLimit = limiter(config.analyzerConcurrency);
-    let analysesDone = 0;
-    const describeAnalysis = () =>
-      `${analysesDone}/${toAnalyze.length} (cached ${status.counts.cached}, analyzed ${status.counts.analyzed}, failed ${status.counts.failed ?? 0})`;
-    const stopAnalyzeProgress = logProgress(() => `analyzing: ${describeAnalysis()}`);
-    try {
-      await Promise.all(
-        toAnalyze.map((item) =>
-          analyzeLimit(async () => {
-            if (lease.lost) return;
-            item.analysis = await ensureAnalysis(withAnalysisKey(item), core, work);
-            analysesDone++;
-            if (!item.analysis.ok) recordFailure(item, item.analysis.error);
-          }),
-        ),
-      );
-    } finally {
-      stopAnalyzeProgress();
+    // Each base is published as soon as it's done, rather than after all of them.
+    let catalog;
+    for (const version of versions) {
+      status.phase = `analyze ${version}`;
+      const analyzeStarted = Date.now();
+      const runtime = runtimes[version];
+      const baseItems = items.filter((item) => item.archipelago === version);
+      const toAnalyze = baseItems.filter((item) => !item.release?.error);
+      const analyzeLimit = limiter(config.analyzerConcurrency);
+      let analysesDone = 0;
+      const describeAnalysis = () =>
+        `${analysesDone}/${toAnalyze.length} on Archipelago ${version} (in all: cached ${status.counts.cached}, analyzed ${status.counts.analyzed}, failed ${status.counts.failed ?? 0})`;
+      const stopAnalyzeProgress = logProgress(() => `analyzing: ${describeAnalysis()}`);
+      try {
+        await Promise.all(
+          toAnalyze.map((item) =>
+            analyzeLimit(async () => {
+              if (lease.lost) return;
+              if (item.release) Object.assign(item, { key: item.release.key, file: item.release.file });
+              item.analysisKey = runtime.analysisKey(item.key);
+              item.analysis = await ensureAnalysis(item, runtime.core, work);
+              analysesDone++;
+              if (!item.analysis.ok) recordFailure(item, item.analysis.error);
+            }),
+          ),
+        );
+      } finally {
+        stopAnalyzeProgress();
+      }
+      if (lease.lost) throw new Error("the refresh lease was lost to another pod");
+      log(`analysis done: ${describeAnalysis()} (${secondsSince(analyzeStarted)}s)`);
+
+      bases[version] = buildBase({ inputs: config.inputs, runtime, items: baseItems });
+      catalog = buildCatalog({ inputs: config.inputs, version: config.version, bases });
+      await writeFileAtomic(paths.catalog(), JSON.stringify(catalog));
     }
-    if (lease.lost) throw new Error("the refresh lease was lost to another pod");
-    log(`analysis done: ${describeAnalysis()} (${secondsSince(analyzeStarted)}s)`);
 
     status.phase = "publish";
-    const catalog = buildCatalog({ inputs: config.inputs, core, tracker, trackerAddons, version: config.version, items });
-    await writeFileAtomic(paths.catalog(), JSON.stringify(catalog));
     const summary = {
       publishedAt: catalog.generatedAt,
       pod: config.podName,
       seconds: Math.round((Date.now() - started) / 1000),
-      games: Object.keys(catalog.games).length,
+      games: Object.fromEntries(versions.map((version) => [version, Object.keys(bases[version].games).length])),
       counts: status.counts,
       failures: status.failures,
     };
@@ -247,7 +231,8 @@ async function refreshOnce(lease) {
     if (status.counts.downloaded || status.counts.analyzed) {
       await writeFileAtomic(paths.lastRefreshWithChanges(), JSON.stringify(summary, null, 1));
     }
-    log(`catalog published: ${summary.games} games from ${items.length} versions in ${summary.seconds}s`, JSON.stringify(status.counts));
+    const games = versions.map((version) => `${summary.games[version]} games on ${version}`).join(", ");
+    log(`catalog published: ${games}, from ${items.length} versions in ${summary.seconds}s`, JSON.stringify(status.counts));
   } catch (err) {
     status.lastError = String(err.message ?? err);
     throw err;
@@ -257,26 +242,77 @@ async function refreshOnce(lease) {
   }
 }
 
-// Points the existing catalog at the new core, tracker and addons bundles as soon as they exist. A new
-// image serves its page immediately, and without this that page would run against the previous image's
-// runtime until the whole index had been processed.
-async function publishRuntime(lease, core, tracker, trackerAddons) {
-  const previous = await readJson(paths.catalog(), null);
-  const updated = previous && catalogWithRuntime(previous, {
-    inputs: config.inputs, core, tracker, trackerAddons, version: config.version,
-  });
-  if (!updated || lease.lost) return;
-  // The version too: a new image with unchanged bundles still has a new footer to publish.
-  if (
-    updated.core.bundle === previous.core?.bundle &&
-    updated.tracker.bundle === previous.tracker?.bundle &&
-    updated.trackerAddons?.bundle === previous.trackerAddons?.bundle &&
-    updated.kalapanaVersion === previous.kalapanaVersion
-  ) {
-    return;
+// Builds the core, tracker and addons bundles for one Archipelago version.
+async function buildRuntime(archipelago, work) {
+  status.phase = `core ${archipelago}`;
+  const core = await ensureCore(archipelago, work);
+
+  const context = await analysisContext(archipelago);
+  const analysisKey = (key) => sha256(`${context}:${key}`);
+
+  status.phase = `tracker ${archipelago}`;
+  const trackerFile = join(config.vendorDir, "tracker.apworld");
+  const trackerSha256 = sha256(await readFile(trackerFile));
+  const tracker = {
+    kind: "apworld",
+    module: "tracker",
+    version: config.inputs.tracker.version,
+    archipelago,
+    key: trackerSha256,
+    analysisKey: analysisKey(trackerSha256),
+    file: trackerFile,
+  };
+  tracker.analysis = await ensureAnalysis(tracker, core, work);
+  if (!tracker.analysis.ok) throw new Error(`tracker.apworld failed analysis on Archipelago ${archipelago}: ${tracker.analysis.error}`);
+  log(`tracker ${tracker.version} ready for Archipelago ${archipelago}`);
+
+  // Optional: without the addons the tracker still works, just without their commands.
+  let trackerAddons = null;
+  if (config.inputs.trackerAddons) {
+    status.phase = `tracker addons ${archipelago}`;
+    const addonsFile = join(config.vendorDir, "tracker_addons.apworld");
+    const addonTask = await readFile(join(config.analyzerDir, "tasks", ADDON_TASK_FILE));
+    // The addons load against this tracker build and are analyzed by their own task, so both are part of the key.
+    const key = sha256(`${sha256(await readFile(addonsFile))}:${tracker.analysisKey}:${sha256(addonTask)}`);
+    const addons = {
+      kind: "addon",
+      module: "tracker_addons",
+      version: config.inputs.trackerAddons.version,
+      archipelago,
+      key,
+      analysisKey: analysisKey(key),
+      file: addonsFile,
+      trackerAnalysisKey: tracker.analysisKey,
+    };
+    addons.analysis = await ensureAnalysis(addons, core, work);
+    if (addons.analysis.ok) {
+      trackerAddons = addons;
+      log(`tracker addons ${addons.version} ready for Archipelago ${archipelago}`);
+    } else {
+      recordFailure(addons, addons.analysis.error);
+    }
   }
-  await writeFileAtomic(paths.catalog(), JSON.stringify(updated));
-  log("catalog now uses the new core and tracker bundles; games follow when this refresh finishes");
+  return { core, tracker, trackerAddons, analysisKey };
+}
+
+// Points the existing catalog at the new core, tracker and addons bundles as soon as they exist, and
+// returns its sections. A new image serves its page immediately, and without this that page would run
+// against the previous image's runtime until the whole index had been processed.
+async function publishRuntimes(lease, runtimes) {
+  const current = await readJson(paths.catalog(), null);
+  const previous = current ?? upgradeCatalog(await readJson(paths.catalogV1(), null));
+  const updated = previous && catalogWithRuntimes(previous, { inputs: config.inputs, runtimes, version: config.version });
+  if (!updated) return {};
+  const unchanged =
+    current !== null &&
+    // A new image with unchanged bundles still has a new footer to publish.
+    updated.kalapanaVersion === current.kalapanaVersion &&
+    JSON.stringify(updated.bases) === JSON.stringify(current.bases);
+  if (!unchanged && !lease.lost) {
+    await writeFileAtomic(paths.catalog(), JSON.stringify(updated));
+    log("catalog now uses the new core and tracker bundles; games follow as this refresh finishes each Archipelago version");
+  }
+  return updated.bases;
 }
 
 async function fetchIndex(work) {
@@ -291,31 +327,47 @@ async function fetchIndex(work) {
   return root;
 }
 
-// Mirrors the lobby's apwm rules: disabled worlds are skipped, supported worlds come from the AP
-// source, and each version resolves to a local file, its own URL, or default_url.
-function resolveItems(parsed, indexRoot) {
+// Lists what to analyze on each base (items), and the apworlds that takes (releases), each once however
+// many bases share it. Supported worlds come from the AP source, and the others' releases resolve to a
+// local file, their own URL, or default_url.
+function resolveItems(parsed, indexRoot, versions) {
   const items = [];
+  const releases = new Map();
   const indexDir = resolve(indexRoot, parsed.index_dir);
-  for (const [module, world] of Object.entries(parsed.worlds)) {
-    if (world.disabled) continue;
-    if (config.indexWorlds && !config.indexWorlds.has(module)) continue;
-    if (world.supported) {
-      const version = parsed.archipelago_version;
-      items.push({ kind: "core", module, version, key: sha256(`core:${version}:${module}`) });
+  const findRelease = (module, world, version, origin) => {
+    const key = `${module}@${version}`;
+    if (releases.has(key)) return releases.get(key);
+    const release = { module, version, lockedSha256: parsed.lock[module]?.[version] ?? null };
+    if (origin?.local) {
+      release.localPath = resolve(indexDir, origin.local);
+      if (relative(indexRoot, release.localPath).startsWith(`..${sep}`)) release.error = "local path points outside the index";
+    } else {
+      release.url = (origin?.url ?? world.default_url)?.replaceAll("{{version}}", version);
+      if (!release.url) release.error = "no URL for this version";
     }
-    for (const [version, origin] of Object.entries(world.versions ?? {})) {
-      const item = { kind: "apworld", module, version, lockedSha256: parsed.lock[module]?.[version] ?? null };
-      if (origin?.local) {
-        item.localPath = resolve(indexDir, origin.local);
-        if (relative(indexRoot, item.localPath).startsWith(`..${sep}`)) item.error = "local path points outside the index";
-      } else {
-        item.url = (origin?.url ?? world.default_url)?.replaceAll("{{version}}", version);
-        if (!item.url) item.error = "no URL for this version";
+    releases.set(key, release);
+    return release;
+  };
+  for (const [module, world] of Object.entries(parsed.worlds)) {
+    if (config.indexWorlds && !config.indexWorlds.has(module)) continue;
+    for (const archipelago of versions) {
+      let view;
+      try {
+        view = worldForBase(world, archipelago);
+      } catch (err) {
+        recordFailure({ module, version: "-", archipelago }, err.message);
+        continue;
       }
-      items.push(item);
+      if (!view) continue;
+      if (view.supported) {
+        items.push({ kind: "core", module, version: archipelago, archipelago, key: sha256(`core:${archipelago}:${module}`) });
+      }
+      for (const [version, origin] of Object.entries(view.releases)) {
+        items.push({ kind: "apworld", module, version, archipelago, release: findRelease(module, world, version, origin) });
+      }
     }
   }
-  return items;
+  return { items, releases: [...releases.values()] };
 }
 
 async function download(url) {
@@ -334,20 +386,20 @@ async function download(url) {
   throw new Error(`download failed: ${lastError.message}`);
 }
 
-async function ensureDownloaded(item, unlocked) {
-  const known = item.lockedSha256 ?? (item.url ? unlocked[item.url] : null);
+async function ensureDownloaded(release, unlocked) {
+  const known = release.lockedSha256 ?? (release.url ? unlocked[release.url] : null);
   if (known && (await exists(paths.apworld(known)))) {
-    Object.assign(item, { key: known, file: paths.apworld(known) });
+    Object.assign(release, { key: known, file: paths.apworld(known) });
     return;
   }
-  const bytes = item.localPath ? await readFile(item.localPath) : await download(item.url);
+  const bytes = release.localPath ? await readFile(release.localPath) : await download(release.url);
   const actual = sha256(bytes);
-  if (item.lockedSha256 && actual !== item.lockedSha256) {
-    throw new Error(`sha256 mismatch: index.lock has ${item.lockedSha256}, got ${actual}`);
+  if (release.lockedSha256 && actual !== release.lockedSha256) {
+    throw new Error(`sha256 mismatch: index.lock has ${release.lockedSha256}, got ${actual}`);
   }
-  if (!item.lockedSha256 && item.url) unlocked[item.url] = actual;
+  if (!release.lockedSha256 && release.url) unlocked[release.url] = actual;
   await writeFileAtomic(paths.apworld(actual), bytes);
-  Object.assign(item, { key: actual, file: paths.apworld(actual) });
+  Object.assign(release, { key: actual, file: paths.apworld(actual) });
   status.counts.downloaded++;
 }
 
@@ -362,51 +414,60 @@ async function hashSources(hash, dir, include = () => true) {
   }
 }
 
+const archipelagoSource = (version) => join(config.vendorDir, "archipelago", version);
+
+// The inputs the core bundle and world analyses are made from. They never load the tracker or its addons,
+// so a new release of either rebuilds only its own bundles.
+function worldInputs(archipelago) {
+  const { pyodide, wheels, sources, archipelago: versions } = config.inputs;
+  return JSON.stringify({ archipelago: versions.find(({ version }) => version === archipelago), pyodide, wheels, sources });
+}
+
 // The core bundle depends on the pinned inputs and on all of kalapana's runtime and analyzer code.
-async function coreKey() {
-  const hash = createHash("sha256").update(`core-v${ANALYZER_VERSION}\n`).update(JSON.stringify(config.inputs));
+async function coreKey(archipelago) {
+  const hash = createHash("sha256").update(`core-v${ANALYZER_VERSION}\n`).update(worldInputs(archipelago));
   await hashSources(hash, config.runtimeDir);
   await hashSources(hash, join(config.analyzerDir, "tasks"));
   return hash.digest("hex");
 }
 
 // Analyses depend on everything the analyzer runs, so fixing the analyzer retries earlier failures.
-// World analyses never load the tracker addons, so the addons input and task stay out of this hash:
-// pinning a new addons release rebuilds only the addons bundle, not every world. The addons key covers them.
-async function analysisContext() {
-  const { trackerAddons, ...worldInputs } = config.inputs;
-  const hash = createHash("sha256").update(`analysis-v${ANALYZER_VERSION}\n`).update(JSON.stringify(worldInputs));
+// The addons' task is covered by their own key.
+async function analysisContext(archipelago) {
+  const hash = createHash("sha256").update(`analysis-v${ANALYZER_VERSION}\n`).update(worldInputs(archipelago));
   await hashSources(hash, config.runtimeDir, (name) => !BROWSER_ONLY_RUNTIME.has(name));
   await hashSources(hash, join(config.analyzerDir, "tasks"), (name) => name !== ADDON_TASK_FILE);
   return hash.digest("hex");
 }
 
-async function ensureCore(work) {
-  const key = await coreKey();
+async function ensureCore(archipelago, work) {
+  const key = await coreKey(archipelago);
   const dir = paths.coreDir(key);
   const cached = await readJson(join(dir, "result.json"), null);
+  const name = `core bundle ${key.slice(0, 12)} for Archipelago ${archipelago}`;
   if (cached?.ok) {
-    log(`core bundle ${key.slice(0, 12)} already built`);
+    log(`${name} already built`);
     return { key, result: cached };
   }
 
-  log(`building core bundle ${key.slice(0, 12)}`);
+  log(`building ${name}`);
   const coreStarted = Date.now();
-  const stopProgress = logProgress(() => `still building core bundle (${secondsSince(coreStarted)}s)`);
-  const jobDir = join(work, "core");
+  const stopProgress = logProgress(() => `still building ${name} (${secondsSince(coreStarted)}s)`);
+  const jobDir = join(work, `core-${archipelago}`);
   const result = await runTask("build_core", {
     jobDir,
     input: { packages: ANALYZER_PACKAGES },
     mounts: {
-      "/apsrc": join(config.vendorDir, "archipelago"),
-      "/wheels": join(config.vendorDir, "wheels"),
+      "/apsrc": archipelagoSource(archipelago),
+      "/wheels": join(config.vendorDir, "wheels", "common"),
+      "/apwheels": join(config.vendorDir, "wheels", archipelago),
       "/sources": join(config.vendorDir, "sources"),
       "/runtime": config.runtimeDir,
     },
     timeoutMs: 600_000,
   }).finally(stopProgress);
-  if (!result.ok) throw new Error(`core bundle build failed: ${result.error}`);
-  log(`core bundle built in ${secondsSince(coreStarted)}s (${result.files} files, ${Math.round(result.bytes / 1024)} KB)`);
+  if (!result.ok) throw new Error(`${name} build failed: ${result.error}`);
+  log(`${name} built in ${secondsSince(coreStarted)}s (${result.files} files, ${Math.round(result.bytes / 1024)} KB)`);
   await publishDirectory(dir, ["result.json", "core.zip", "core-src.zip"].map((name) => [join(jobDir, name), name]));
   return { key, result };
 }
@@ -422,7 +483,7 @@ async function ensureAnalysis(item, core, work) {
   const jobDir = join(work, `analyze-${item.key.slice(0, 16)}-${randomBytes(3).toString("hex")}`);
   await mkdir(jobDir, { recursive: true });
   const mounts = { "/core": paths.coreDir(core.key) };
-  if (item.kind === "core") mounts["/apsrc"] = join(config.vendorDir, "archipelago");
+  if (item.kind === "core") mounts["/apsrc"] = archipelagoSource(item.archipelago);
   else await copyFile(item.file, join(jobDir, "input.apworld"));
   if (item.kind === "addon") mounts["/tracker"] = paths.analysisDir(item.trackerAnalysisKey);
 
