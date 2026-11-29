@@ -141,7 +141,7 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
 {
   "schema": 2,
   "pyodide": { "version": "0.29.4", "base": "/runtime/pyodide-0.29.4/" },
-  "kalapanaVersion": "0.1.0+abc1234",
+  "kalapanaVersion": "0.2.0+abc1234",
   "bases": {
     "0.6.8": {
       "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },
