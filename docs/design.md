@@ -115,9 +115,12 @@ flowchart LR
 - **Reconnecting.** The bridge replaces CommonClient's autoreconnect with the journal page's policy:
   - after a drop it retries with a jittered delay that doubles from 1 second up to 30;
   - while the tab is hidden the connection stays open, but a lost connection isn't retried until the tab is shown again;
-  - showing the tab or the browser coming back online retries immediately.
+  - showing the tab or the browser coming back online retries immediately;
+  - an attempt that hasn't opened after 20 seconds is given up, since browsers wait minutes.
 
-  The page can't see WebSocket pings, so a watchdog sends a harmless `Get` after 20 seconds without traffic and abandons the connection after 45. `spikes/07-kalapana/reconnect.mjs` checks this against a real server that is killed, restarted and frozen.
+  The page can't see WebSocket pings, so a watchdog sends a harmless `Get` after 20 seconds without traffic and abandons the connection after 45, including one that opened but never finished logging in. Showing the tab, coming back online or sending a command tests the link at once and allows it about 10 seconds. `spikes/07-kalapana/reconnect.mjs` checks this against a real server that is killed, restarted and frozen.
+- **No stack switching.** The worker hides WebAssembly stack switching (JSPI) from Pyodide before loading it. With it, Pyodide 0.29.4 leaks stack on every event loop callback, and UT's eight polls a second overran the stack after a few hours. Check this again when updating Pyodide.
+- **Stuck workers.** A worker stuck in a loop can't run the watchdog or read its socket, so the page pings Python's event loop every 5 seconds (`web/liveness.mjs`). After about 20 seconds without an answer the status says the tracker may be busy. After two minutes the page ends the worker and starts another with the same files, waiting for the tab to be shown. It does this only if the stuck worker had connected, and at most once in 10 minutes; otherwise it stops tracking and says so. A restarted tracker keeps retrying even if the room is gone.
 
 ### Shared data directory
 
@@ -141,7 +144,7 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
 {
   "schema": 2,
   "pyodide": { "version": "0.29.4", "base": "/runtime/pyodide-0.29.4/" },
-  "kalapanaVersion": "0.2.0+abc1234",
+  "kalapanaVersion": "0.2.1+abc1234",
   "bases": {
     "0.6.8": {
       "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },

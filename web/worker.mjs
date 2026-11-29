@@ -28,6 +28,11 @@ async function fetchBytes(url) {
 }
 
 async function loadRuntime(runtime, packages, bundles) {
+  // With stack switching available, Pyodide 0.29.4 leaks a little of its stack on every event loop callback.
+  // Universal Tracker's polling uses it all up in a few hours and corrupts the interpreter. Nothing here
+  // needs stack switching, so Pyodide is kept from finding it.
+  delete WebAssembly.Suspending;
+  delete WebAssembly.Suspender;
   const { loadPyodide } = await import(`${runtime.pyodide.base}pyodide.mjs`);
   py = await time("python", () => loadPyodide({ indexURL: runtime.pyodide.base }));
   await time("packages", () => py.loadPackage([...new Set(packages)], { messageCallback: () => {} }));

@@ -37,9 +37,13 @@ RETRY_MIN_SECONDS = 1.0
 RETRY_MAX_SECONDS = 30.0
 # The browser answers the server's protocol pings itself and never tells the page, so a connection that
 # stopped delivering is only noticed by traffic stopping. After this much silence the bridge asks the
-# server for something; after the longer one it gives the connection up.
-PING_AFTER_SECONDS = 20
-DEAD_AFTER_SECONDS = 45
+# server for something; after the longer one it gives the connection up. Counted in watchdog ticks, so
+# time spent asleep or generating a world, when nothing could be read, isn't taken for silence.
+WATCH_SECONDS = 5
+PING_AFTER_TICKS = 4
+DEAD_AFTER_TICKS = 9
+# How long a link has to answer when something suggests it may be dead.
+CHECK_TICKS = 2
 
 # Paths of files the user supplied before connecting, keyed by purpose. UT asks for files
 # synchronously in the middle of packet handling, so they have to be in place beforehand.
@@ -385,22 +389,41 @@ async def autoreconnect(ctx: "BrowserTrackerContext") -> None:
         ctx.server_task = asyncio.create_task(server_loop(ctx), name="server loop")
 
 
+# Set to have the watchdog test the link now: the tab was shown, the network came back, or a command was sent.
+check_link = asyncio.Event()
+
+
 async def watch_connection(ctx: "BrowserTrackerContext") -> None:
-    last_ping = 0.0
+    watched = None
+    heard = 0.0
+    quiet = 0
     while True:
-        await asyncio.sleep(5)
-        socket = ctx.server.socket if ctx.server else None
-        if socket is None or not ctx.slot or not getattr(socket, "open", False):
-            continue
-        now = time.monotonic()
-        silence = now - socket.last_heard
-        if silence > DEAD_AFTER_SECONDS:
-            logger.warning(f"No traffic from the server for {int(silence)}s; treating the connection as lost.")
-            socket.abandon()
-        elif silence > PING_AFTER_SECONDS and now - last_ping > PING_AFTER_SECONDS:
-            last_ping = now
-            # Any reply proves the link; this key is one CommonClient already reads.
-            await ctx.send_msgs([{"cmd": "Get", "keys": ["_read_race_mode"]}])
+        try:
+            await asyncio.wait_for(check_link.wait(), WATCH_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+        checking = check_link.is_set()
+        check_link.clear()
+        try:
+            socket = ctx.server.socket if ctx.server else None
+            if socket is None or not socket.open:
+                watched = None
+                continue
+            if socket is not watched or socket.last_heard != heard:
+                watched, heard, quiet = socket, socket.last_heard, 0
+            elif not checking:
+                quiet += 1
+            if quiet >= DEAD_AFTER_TICKS:
+                logger.warning("The server stopped answering; treating the connection as lost.")
+                socket.abandon()
+            elif ctx.slot and (checking or quiet == PING_AFTER_TICKS):
+                if checking:
+                    quiet = max(quiet, DEAD_AFTER_TICKS - CHECK_TICKS)
+                # Any reply proves the link; this key is one CommonClient already reads.
+                await ctx.send_msgs([{"cmd": "Get", "keys": ["_read_race_mode"]}])
+        except Exception:
+            # Without the watchdog, a dead connection would look live for good.
+            logger.exception("Checking the connection failed.")
 
 
 class BrowserTrackerContext(TrackerGameContext):
@@ -607,14 +630,24 @@ def handle(message_json: str) -> None:
     if kind == "connect":
         ctx.auth = message["slot"]
         ctx.password = message.get("password") or None
+        if message.get("resume"):
+            # These are otherwise only set once connected, and CommonClient doesn't retry without them.
+            ctx.username = message["slot"]
+            ctx.server_address = message["address"]
         post_connection("connecting", f"Connecting to {display_address(message['address'])}…")
         ctx.server_task = asyncio.create_task(server_loop(ctx, message["address"]), name="server loop")
     elif kind == "command":
         text = message["text"]
         if is_addon_command(text):
             ctx.run_addon_command(text)
+        elif not text.startswith("/") and not (ctx.server and ctx.slot):
+            logger.error("Not connected, so that wasn't sent.")
         else:
             ctx.command_processor(ctx)(text)
+            check_link.set()
+    elif kind == "ping":
+        # Answered from the event loop, so an answer shows that it still turns.
+        asyncio.get_running_loop().call_soon(post, {"type": "pong"})
     elif kind == "load_map":
         ctx.load_map(message["map"])
         ctx.updateTracker()
@@ -622,5 +655,8 @@ def handle(message_json: str) -> None:
         ctx.clear_path()
     elif kind == "visibility":
         reconnector.notify("visible" if message["visible"] else "hidden")
+        if message["visible"]:
+            check_link.set()
     elif kind == "online":
         reconnector.notify("online")
+        check_link.set()

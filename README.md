@@ -80,7 +80,7 @@ python3.13 -m venv /tmp/venv && /tmp/venv/bin/pip install -r e2e/requirements.tx
 node e2e/trackers.mjs vendor /tmp/venv/bin/python   # CHROME sets the browser's path
 ```
 
-Kalapana's own version is `VERSION` in `server/version.mjs`. The image build stamps in the commit it was built from (the `KALAPANA_COMMIT` build argument, which `.gitlab-ci.yml` fills from the pipeline), so the page footer reads `0.2.0+abc1234` (the commit as semver build metadata); a local run shows the number alone.
+Kalapana's own version is `VERSION` in `server/version.mjs`. The image build stamps in the commit it was built from (the `KALAPANA_COMMIT` build argument, which `.gitlab-ci.yml` fills from the pipeline), so the page footer reads `0.2.1+abc1234` (the commit as semver build metadata); a local run shows the number alone.
 
 ## License
 

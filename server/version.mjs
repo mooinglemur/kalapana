@@ -1,9 +1,9 @@
 // Kalapana's own version. The number lives here; the container build stamps in the commit it was built from
 // (deploy/Dockerfile's KALAPANA_COMMIT build argument, which .gitlab-ci.yml fills from the pipeline's commit).
-export const VERSION = "0.2.0";
+export const VERSION = "0.2.1";
 
 /**
- * The version shown in the page footer: "0.2.0+abc1234" when built from a commit, "0.2.0" otherwise.
+ * The version shown in the page footer: "0.2.1+abc1234" when built from a commit, "0.2.1" otherwise.
  * The commit is semver build metadata, hence the "+".
  * A commit that isn't a hex sha, such as an unexpanded variable, is ignored rather than shown.
  */

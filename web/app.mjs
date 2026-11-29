@@ -4,6 +4,7 @@ import {
   AUTO, LATEST, archipelagoVersions, findEntries, findTracker, roomVersion, trackerVersions, uploadBase,
 } from "./bases.mjs";
 import { loadDatapackages, saveDatapackage } from "./datapackage-cache.mjs";
+import { Liveness, TICK_MS } from "./liveness.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
 const $ = (id) => document.getElementById(id);
@@ -394,6 +395,7 @@ function spawnWorker(roomUrl) {
   worker = started;
   // Messages a stopped worker queued before it was terminated are dropped.
   started.onmessage = (event) => worker === started && onWorkerMessage(event);
+  started.onerror = (event) => worker === started && addLog("ERROR", { text: `Tracker worker: ${event.message || "failed to load"}` });
   return started;
 }
 
@@ -412,7 +414,8 @@ async function inspectUpload(attempt) {
   setStatus("connecting", `Loading ${apworldFile.name}…`);
   const bytes = new Uint8Array(await apworldFile.arrayBuffer());
   if (attempt !== checkAttempt) return;
-  spawnWorker(pending.url).postMessage({ type: "inspect", runtime: runtimeInfo(), apworld: { name: apworldFile.name, bytes } }, [bytes.buffer]);
+  pending.apworld = { name: apworldFile.name, bytes };
+  spawnWorker(pending.url).postMessage({ type: "inspect", runtime: runtimeInfo(), apworld: pending.apworld });
 }
 
 function onInspected(result) {
@@ -543,6 +546,7 @@ async function startTracking() {
   const yamls = yamlFile ? [await fileEntry(yamlFile)] : [];
   const packFile = $("pack").files[0];
   const pack = packFile ? await fileEntry(packFile) : null;
+  pending.files = { yamls, pack };
 
   resetView({ clearLog: true });
   showBase(pending.base, pending.notice);
@@ -556,21 +560,84 @@ async function startTracking() {
 
   // An uploaded apworld's worker is already running from the inspection.
   if (!worker) spawnWorker(pending.url).postMessage({ type: "boot", runtime: runtimeInfo(), entry });
+  document.title = `UT: ${pending.slot}`;
+  await startSession();
+}
+
+// Hands a booting worker its files and has it connect. The files are copied rather than transferred, so a
+// restart can use them again.
+async function startSession({ resume = false } = {}) {
   const session = worker;
-  const { url, slot, password, checksums, game } = pending;
-  document.title = `UT: ${slot}`;
+  liveness = new Liveness();
+  wasUp = false;
+  const { url, slot, password, checksums, game, files } = pending;
   // Gathered while the worker boots.
   const datapackages = await gatherDatapackages({ url, checksums, game });
   if (worker !== session) return;
-  const transfer = [...yamls, ...(pack ? [pack] : [])].map((file) => file.bytes.buffer);
-  worker.postMessage({
-    type: "start",
-    yamls,
-    pack,
-    datapackages,
-    connect: { address: url, slot, password },
-  }, transfer);
+  worker.postMessage({ type: "start", ...files, datapackages, connect: { address: url, slot, password, resume } });
   sendVisibility();
+}
+
+// --- a worker that stops answering --------------------------------------------------------------
+
+let liveness = new Liveness();
+// What the bridge last said, to go back to after a busy spell.
+let reported = null;
+let busy = false;
+// Whether the current worker has connected. One that never has would only get stuck again.
+let wasUp = false;
+let restartWhenShown = false;
+let lastRestart = -Infinity;
+const RESTART_INTERVAL_MS = 10 * 60_000;
+
+function checkLiveness() {
+  if (ui.phase !== "tracking" || !worker) return;
+  switch (liveness.tick()) {
+    case "ping":
+      worker.postMessage(JSON.stringify({ type: "ping" }));
+      break;
+    case "busy":
+      if (!busy) setStatus("connecting", "The tracker isn't responding. It may be busy with a long calculation.");
+      busy = true;
+      break;
+    case "stuck":
+      onStuck();
+      break;
+  }
+}
+
+function onAnswered() {
+  liveness.answered();
+  if (busy && reported) setStatus(reported.state, reported.text);
+  busy = false;
+}
+
+function onStuck() {
+  busy = false;
+  addLog("ERROR", { text: "The tracker stopped responding." });
+  if (!wasUp || performance.now() - lastRestart < RESTART_INTERVAL_MS) {
+    stopTracking({ state: "down", text: "The tracker stopped responding. Connect to start it again.", error: true });
+    return;
+  }
+  lastRestart = performance.now();
+  // Ended right away, because it may be using a whole CPU core. What the page shows stays until the new one reports.
+  discardWorker();
+  $("command").disabled = true;
+  ui.phase = "booting";
+  if (document.visibilityState === "visible") return restartTracker();
+  restartWhenShown = true;
+  setStatus("down", "The tracker stopped responding. It will restart when you come back to this tab.");
+}
+
+function restartTracker() {
+  restartWhenShown = false;
+  setStatus("connecting", "The tracker stopped responding. Restarting it…");
+  const started = spawnWorker(pending.url);
+  const { entry, apworld } = pending;
+  started.postMessage(apworld
+    ? { type: "inspect", runtime: runtimeInfo(), apworld }
+    : { type: "boot", runtime: runtimeInfo(), entry });
+  startSession({ resume: true }).catch((err) => stopTracking({ state: "down", text: err.message, error: true }));
 }
 
 // The whole worker goes, so no Python state (loaded worlds, UT's generation, files) outlives the
@@ -578,6 +645,8 @@ async function startTracking() {
 function stopTracking({ state = "idle", text = "Disconnected.", error = false } = {}) {
   discardWorker();
   pending = null;
+  restartWhenShown = false;
+  busy = false;
   document.title = "Universal Tracker";
   resetView();
   for (const id of LOCKED_WHILE_TRACKING) $(id).disabled = false;
@@ -716,7 +785,13 @@ function onWorkerMessage({ data }) {
       ui.phase = "failed";
       addLog("ERROR", { text: message.text });
       break;
+    case "pong":
+      onAnswered();
+      break;
     case "connection":
+      reported = message;
+      busy = false;
+      if (message.state === "up") wasUp = true;
       setStatus(message.state, message.text);
       if (message.state === "up" && pending) {
         rememberSuccess({ address: pending.address, slot: pending.slot, password: pending.password ?? "", archipelago: pending.choice, game: message.game ?? pending.game });
@@ -1040,7 +1115,11 @@ $("recent-clear").addEventListener("click", () => {
   $("recent").hidePopover();
 });
 
-document.addEventListener("visibilitychange", sendVisibility);
+document.addEventListener("visibilitychange", () => {
+  sendVisibility();
+  if (restartWhenShown && document.visibilityState === "visible") restartTracker();
+});
+setInterval(checkLiveness, TICK_MS);
 window.addEventListener("online", () => worker?.postMessage(JSON.stringify({ type: "online" })));
 
 // Server and slot may come from the query string (never the password), and otherwise from last time.

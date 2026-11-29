@@ -10,6 +10,8 @@ import js
 from pyodide.ffi import create_proxy
 
 _CLOSED = object()
+# Browsers wait minutes, which strands an attempt made while the network was still coming back.
+OPEN_TIMEOUT_SECONDS = 20
 
 
 class BrowserWebSocket:
@@ -95,13 +97,20 @@ async def connect(uri: str, **_kwargs) -> BrowserWebSocket:
     # CommonClient retries with wss:// after a websockets.InvalidMessage, but the browser only reports
     # a generic failure, so retry here instead.
     try:
-        socket = BrowserWebSocket(uri)
-        await socket._opened
+        return await _open(uri)
     except ConnectionRefusedError:
         if not uri.startswith("ws://"):
             raise
-        socket = BrowserWebSocket("wss://" + uri[len("ws://"):])
-        await socket._opened
+        return await _open("wss://" + uri[len("ws://"):])
+
+
+async def _open(uri: str) -> BrowserWebSocket:
+    socket = BrowserWebSocket(uri)
+    try:
+        await asyncio.wait_for(socket._opened, OPEN_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        socket.abandon()
+        raise
     return socket
 
 
