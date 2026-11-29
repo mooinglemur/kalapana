@@ -25,7 +25,75 @@ check:
     - k8s
   script:
     - node --test 'test/*.test.mjs'
-    - find server analyzer deploy web -name '*.mjs' -print0 | xargs -0 -n1 node --check
+    - find server analyzer deploy web e2e -name '*.mjs' -print0 | xargs -0 -n1 node --check
+
+# Tracks a room in Chromium with every pinned Universal Tracker on every pinned Archipelago version.
+browser:
+  <<: *always
+  stage: check
+  image: docker.io/library/node:26-trixie-slim
+  tags:
+    - linux
+    - k8s
+  # Downloads the pinned inputs from several hosts.
+  retry: 1
+  variables:
+    CHROME: /usr/bin/chromium
+    # The job runs as root, which Chromium's own sandbox refuses, and /dev/shm is small in a pod.
+    CHROME_ARGS: --no-sandbox --disable-dev-shm-usage
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends bzip2 ca-certificates chromium python3 python3-venv
+    - npm ci --prefix spikes --no-audit --no-fund
+    - python3 -m venv /tmp/venv
+    - /tmp/venv/bin/pip install --quiet -r e2e/requirements.txt
+    - node deploy/fetch-inputs.mjs /tmp/vendor
+  script:
+    - node e2e/trackers.mjs /tmp/vendor /tmp/venv/bin/python
+
+# Opens a merge request when Universal Tracker or its addons have a release that trackers.json lacks. Runs
+# only on a pipeline schedule. KALAPANA_BOT_TOKEN is a project access token with write_repository.
+tracker-versions:
+  stage: check
+  image: docker.io/library/node:26-trixie-slim
+  tags:
+    - linux
+    - k8s
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  before_script:
+    - apt-get update
+    - apt-get install -y --no-install-recommends ca-certificates git
+  script:
+    - node deploy/check-trackers.mjs > /tmp/change
+    - |
+      if [ ! -s /tmp/change ]; then
+        echo "no new releases"
+        exit 0
+      fi
+      cat /tmp/change
+      if [ -z "$KALAPANA_BOT_TOKEN" ]; then
+        echo "KALAPANA_BOT_TOKEN isn't set, so no merge request can be opened"
+        exit 1
+      fi
+      TITLE="$(sed -n 1p /tmp/change)"
+      DESCRIPTION="$(sed -n 2p /tmp/change)"
+      REMOTE="https://oauth2:$KALAPANA_BOT_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git"
+      # Named by content, so the same change isn't proposed again while its branch exists.
+      BRANCH="trackers-$(sha256sum deploy/trackers.json | cut -c1-12)"
+      EXISTING="$(git ls-remote --heads "$REMOTE" "$BRANCH")"
+      if [ -n "$EXISTING" ]; then
+        echo "$BRANCH already exists"
+        exit 0
+      fi
+      git -c user.name="kalapana bot" -c user.email="kalapana-bot@noreply.$CI_SERVER_HOST" commit -m "$TITLE" deploy/trackers.json
+      git push \
+        -o merge_request.create \
+        -o merge_request.target="$CI_DEFAULT_BRANCH" \
+        -o merge_request.title="$TITLE" \
+        -o merge_request.description="$DESCRIPTION" \
+        -o merge_request.remove_source_branch \
+        "$REMOTE" "HEAD:refs/heads/$BRANCH"
 
 # Not named `image`: a top-level key with a reserved name like that is read as the global keyword.
 kalapana-image:

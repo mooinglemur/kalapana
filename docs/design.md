@@ -173,7 +173,7 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
   2. `node:26-trixie-slim` with the vendored inputs and kalapana's code, running as `node` (158 MB locally).
 
   Node 26 is required for the permission model's `--allow-net`.
-- **CI.** `.gitlab-ci.yml` runs `node --test` and syntax checks, then buildah with `:sha-<short>` on every branch, `:latest` on `main` and `:dev` on `ionium-dev`. No deploy job.
+- **CI.** `.gitlab-ci.yml` runs `node --test`, syntax checks and the browser test of every tracker (`e2e/trackers.mjs`). A scheduled job opens merge requests for new tracker releases. Then buildah, which pushes images with `:sha-<short>` on every branch, `:latest` on `main` and `:dev` on `ionium-dev`. No deploy job.
 - **Kubernetes.** Manifests live outside the repo, as with puna. The pod needs:
   - `/data` on the shared RWX volume;
   - the admin token from a Secret (`KALAPANA_ADMIN_TOKEN_FILE`);

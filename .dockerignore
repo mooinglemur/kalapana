@@ -3,6 +3,7 @@ vendor
 data
 spikes
 docs
+e2e
 test
 **/node_modules
 **/__pycache__

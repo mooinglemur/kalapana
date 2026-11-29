@@ -1,0 +1,13 @@
+# What Archipelago's generator and room server need, for the room the browser test connects to.
+PyYAML==6.0.3
+bsdiff4==1.2.6
+certifi==2026.2.25
+colorama==0.4.6
+jellyfish==1.2.1
+jinja2==3.1.6
+orjson==3.11.7
+pathspec==1.0.4
+platformdirs==4.10.1
+schema==0.7.8
+typing_extensions==4.15.0
+websockets==13.1

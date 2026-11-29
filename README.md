@@ -70,6 +70,16 @@ Requires Node 26: the analyzer sandbox relies on the permission model's `--allow
 
 `deploy/trackers.json` pins the Universal Tracker versions players can choose from, and the Tracker Addons versions they're paired with (`addons`, which can be left out). The newest tracker is the default. Adding a version builds only its own bundles.
 
+The `tracker-versions` CI job looks for new releases of both with `deploy/check-trackers.mjs` and opens a merge request that adds them. It runs only on a pipeline schedule for the default branch, and needs `KALAPANA_BOT_TOKEN`, a project access token with the Developer role and `write_repository`, as a masked and protected CI variable. To pass over a release, add its tag to a `skip` list in `deploy/trackers.json`. A merge request isn't proposed again while its branch exists.
+
+The `browser` CI job is what says whether a tracker works: `e2e/trackers.mjs` hosts a TUNIC room on each Archipelago version and tracks it in Chromium with every pinned tracker. To run it locally:
+
+```sh
+npm ci --prefix spikes
+python3.13 -m venv /tmp/venv && /tmp/venv/bin/pip install -r e2e/requirements.txt
+node e2e/trackers.mjs vendor /tmp/venv/bin/python   # CHROME sets the browser's path
+```
+
 Kalapana's own version is `VERSION` in `server/version.mjs`. The image build stamps in the commit it was built from (the `KALAPANA_COMMIT` build argument, which `.gitlab-ci.yml` fills from the pipeline), so the page footer reads `0.1.0+abc1234` (the commit as semver build metadata); a local run shows the number alone.
 
 ## License
