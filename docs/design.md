@@ -60,7 +60,7 @@ flowchart LR
   Text assets are compressed with brotli or gzip on first request and cached in memory. Zips are served as-is.
 - **Refresh pipeline** (`server/refresh.mjs`). Any pod can request a refresh; it leaves a request file in the data directory. The pod holding the lease processes requests until none remain:
   1. **Core bundles:** for each pinned Archipelago version (a "base"), build one if the current key has none. The key covers that base's pinned inputs and kalapana's runtime and analyzer code.
-  2. **Tracker:** on each base, analyze the pinned `tracker.apworld`, then build the pinned `tracker_addons.apworld` against it. The addons are optional: if they fail, the failure is recorded and that base has no `trackerAddons`.
+  2. **Trackers:** on each base, analyze every Universal Tracker pinned in `deploy/trackers.json`, then build the addons paired with it against it. A tracker that fails is recorded and left out, and the refresh stops if none is left. The addons are optional: if they fail, the failure is recorded and that tracker's `addons` is null.
   3. **Index:** download the tarball and parse it in the sandbox with `tomllib`. Continue with the bases both the image and the index have. One only the index has is recorded as a failure, and the refresh stops if they have none in common.
   4. **Resolve versions** for each base with the lobby's rules (`server/index-bases.mjs`): apply `[base]` overrides and the `[releases]` bounds, skip disabled worlds, take supported worlds from the AP source, and map each version to a `local` file, its own `url`, or `default_url` with `{{version}}` substituted.
   5. **Download** anything missing, once however many bases share it, verifying the sha256 from `index.lock` when present. Store files as `apworlds/<sha256>.apworld`.
@@ -91,11 +91,11 @@ flowchart LR
 
   When several catalog versions share the room's checksum, the page takes the newest. The server sorts each game's versions newest first, comparing each dot-separated piece as a number as AP does, with semver prerelease precedence as the tie-breaker and build metadata ignored.
 
-  The gear menu has one saved option, streamer mode. It hides the room's port in the address field (except while the field is being edited), the status line and the Recent menu. The log is masked on a best-effort basis: anything shaped like `host:port`.
+  The gear menu has two saved options. The Universal Tracker version applies to every connection and defaults to the newest; the footer shows the one in use. Changing it while tracking checks the room again, and a saved version the catalog no longer has falls back to the newest. Streamer mode hides the room's port in the address field (except while the field is being edited), the status line and the Recent menu. The log is masked on a best-effort basis: anything shaped like `host:port`.
 
   The log keeps its most recent 2000 lines, on the page and in memory. When older lines are dropped, a reader scrolled back through the log keeps their place.
 
-  **Name suggestions.** After `!hint`, `!hint_location`, `!getitem`, `/explain` or `/get_logical_path` and a space, the command box lists matching names, prefix matches first, and Tab (or Enter after choosing with the arrow keys) completes one. When the catalog loads Tracker Addons, so do its `/glp`, `/nearest_locations` and `/get_regions`. The bridge sends each list once per generated multiworld, matching what the command itself accepts: item names and groups, location names and groups, item names, the generated world's locations and regions, those plus its entrances for `/get_logical_path` and `/glp`, and its regions for `/nearest_locations` and `/get_regions`.
+  **Name suggestions.** After `!hint`, `!hint_location`, `!getitem`, `/explain` or `/get_logical_path` and a space, the command box lists matching names, prefix matches first, and Tab (or Enter after choosing with the arrow keys) completes one. When the tracker in use has Tracker Addons, so do its `/glp`, `/nearest_locations` and `/get_regions`. The bridge sends each list once per generated multiworld, matching what the command itself accepts: item names and groups, location names and groups, item names, the generated world's locations and regions, those plus its entrances for `/get_logical_path` and `/glp`, and its regions for `/nearest_locations` and `/get_regions`.
 
   **Datapackage cache.** CommonClient caches downloaded datapackages in a cache directory, which in the worker is memory that ends with the session. Instead, the page owns a cache in IndexedDB (`web/datapackage-cache.mjs`), keyed by game and checksum, with the least recently used evicted past 100 MB.
   - **Starting a session:** while the worker boots, the page loads the room's other games from the cache, and downloads the rest from the room with `GetDataPackage`, which needs no login. It hands them to `runtime/datapackage_cache.py`, which answers AP's load function, and saves the downloads.
@@ -145,8 +145,10 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
   "bases": {
     "0.6.8": {
       "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },
-      "tracker": { "version": "0.3.8", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"] },
-      "trackerAddons": { "version": "0.1.4", "bundle": "/bundles/worlds/<key>.zip", "packages": [] },
+      "trackers": [
+        { "version": "0.3.8", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"],
+          "addons": { "version": "0.1.4", "bundle": "/bundles/worlds/<key>.zip", "packages": [] } }
+      ],
       "games": {
         "TUNIC": [
           { "module": "tunic", "version": "0.6.8", "source": "core", "checksum": "427183...",
@@ -167,7 +169,7 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
 ## Container and deployment
 
 - **Image.** `deploy/Dockerfile` has two stages:
-  1. `node:26-trixie-slim` runs `deploy/fetch-inputs.mjs`, which downloads and verifies `deploy/inputs.json`;
+  1. `node:26-trixie-slim` runs `deploy/fetch-inputs.mjs`, which downloads and verifies what `deploy/inputs.json` and `deploy/trackers.json` pin;
   2. `node:26-trixie-slim` with the vendored inputs and kalapana's code, running as `node` (158 MB locally).
 
   Node 26 is required for the permission model's `--allow-net`.
@@ -226,7 +228,7 @@ Until then, the page accepts `?address=&slot=` in the query string. It never acc
 
 1. **Handoff token details.** Token lifetime, and whether redeeming requires the room to be running.
 2. **Guard.** Approve the `Sec-Fetch-Site` check as HANDOFFs to puna and the lobby?
-3. **UT pinning.** Keep `tracker.apworld` pinned in `deploy/inputs.json`, or add it to Archipelago-index?
+3. **UT pinning.** Keep the trackers pinned in `deploy/trackers.json`, or add them to Archipelago-index?
 
 ## Milestones
 

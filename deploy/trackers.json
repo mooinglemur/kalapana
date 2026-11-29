@@ -1,0 +1,62 @@
+{
+  "trackers": [
+    {
+      "version": "0.3.8",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.8/tracker.apworld",
+      "sha256": "2661cac9e4e337ab260f514c068724e15532d0500dcbc48616b0a26d6ac5b466",
+      "addons": "0.1.4"
+    },
+    {
+      "version": "0.3.7",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.7/tracker.apworld",
+      "sha256": "f228ac2d6a880d31fba4e7d3dc6ac0ec4c553b6908beb8bfff48394d426529f4",
+      "addons": "0.1.4"
+    },
+    {
+      "version": "0.3.6",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.6/tracker.apworld",
+      "sha256": "39e9bc0f733aa7cd96fd57052b1c04233804862ac8543c6f4675af5f2f5cb750",
+      "addons": "0.1.4"
+    },
+    {
+      "version": "0.3.5",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.5/tracker.apworld",
+      "sha256": "2be410ba3dba3f28798ed5530e687c6dfeedb1036d09f1d605fb6d9c4ff1acce",
+      "addons": "0.1.3"
+    },
+    {
+      "version": "0.3.4",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.4/tracker.apworld",
+      "sha256": "2978cabdac919ba19a7fddb0ed0cf79bee5553f29a6b681f2941a79e0ba02f75",
+      "addons": "0.1.2"
+    },
+    {
+      "version": "0.3.3",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.3/tracker.apworld",
+      "sha256": "a909f96404b0009865d39b87cec8bb749446783577d77bd4fa14431cef0c2140",
+      "addons": "0.1.1"
+    }
+  ],
+  "addons": [
+    {
+      "version": "0.1.4",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.4/tracker_addons.apworld",
+      "sha256": "e09ce12620324c78b9a7ca83a45a2466acf11b29699bc001cc230ff7db9f588d"
+    },
+    {
+      "version": "0.1.3",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.3/tracker_addons.apworld",
+      "sha256": "5edf0607eb3b12f7cfa2cc4429c07fb7650ba1a877b0dbb85ca2ff09cf4732ec"
+    },
+    {
+      "version": "0.1.2",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.2/tracker_addons.apworld",
+      "sha256": "a6485d380e9edaf971233a437c43b9301711a13ef8719653d87fcb7d76567b98"
+    },
+    {
+      "version": "0.1.1",
+      "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.1/tracker_addons.apworld",
+      "sha256": "167b38de772e1097d261a45dabd14f6edbb1b61c7f617acee9c91156305a1f98"
+    }
+  ]
+}

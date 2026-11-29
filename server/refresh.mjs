@@ -212,7 +212,7 @@ async function refreshOnce(lease) {
       if (lease.lost) throw new Error("the refresh lease was lost to another pod");
       log(`analysis done: ${describeAnalysis()} (${secondsSince(analyzeStarted)}s)`);
 
-      bases[version] = buildBase({ inputs: config.inputs, runtime, items: baseItems });
+      bases[version] = buildBase({ runtime, items: baseItems });
       catalog = buildCatalog({ inputs: config.inputs, version: config.version, bases });
       await writeFileAtomic(paths.catalog(), JSON.stringify(catalog));
     }
@@ -242,7 +242,7 @@ async function refreshOnce(lease) {
   }
 }
 
-// Builds the core, tracker and addons bundles for one Archipelago version.
+// Builds the core bundle and every tracker's bundles for one Archipelago version.
 async function buildRuntime(archipelago, work) {
   status.phase = `core ${archipelago}`;
   const core = await ensureCore(archipelago, work);
@@ -250,52 +250,51 @@ async function buildRuntime(archipelago, work) {
   const context = await analysisContext(archipelago);
   const analysisKey = (key) => sha256(`${context}:${key}`);
 
-  status.phase = `tracker ${archipelago}`;
-  const trackerFile = join(config.vendorDir, "tracker.apworld");
-  const trackerSha256 = sha256(await readFile(trackerFile));
-  const tracker = {
-    kind: "apworld",
-    module: "tracker",
-    version: config.inputs.tracker.version,
-    archipelago,
-    key: trackerSha256,
-    analysisKey: analysisKey(trackerSha256),
-    file: trackerFile,
-  };
-  tracker.analysis = await ensureAnalysis(tracker, core, work);
-  if (!tracker.analysis.ok) throw new Error(`tracker.apworld failed analysis on Archipelago ${archipelago}: ${tracker.analysis.error}`);
-  log(`tracker ${tracker.version} ready for Archipelago ${archipelago}`);
+  status.phase = `trackers ${archipelago}`;
+  const limit = limiter(config.analyzerConcurrency);
+  const built = await Promise.all(
+    config.inputs.trackers.map((pin) => limit(() => buildTracker(pin, { archipelago, core, analysisKey, work }))),
+  );
+  const trackers = built.filter(Boolean);
+  if (!trackers.length) throw new Error(`no tracker passed analysis on Archipelago ${archipelago}`);
+  log(`trackers ready for Archipelago ${archipelago}: ${trackers.map(({ version }) => version).join(", ")}`);
+  return { core, trackers, analysisKey };
+}
 
+// One tracker version with its addons, or null when it fails analysis.
+async function buildTracker(pin, { archipelago, core, analysisKey, work }) {
+  const file = join(config.vendorDir, "trackers", `${pin.version}.apworld`);
+  const key = sha256(await readFile(file));
+  const tracker = { kind: "apworld", module: "tracker", version: pin.version, archipelago, key, analysisKey: analysisKey(key), file, addons: null };
+  tracker.analysis = await ensureAnalysis(tracker, core, work);
+  if (!tracker.analysis.ok) {
+    recordFailure(tracker, tracker.analysis.error);
+    return null;
+  }
   // Optional: without the addons the tracker still works, just without their commands.
-  let trackerAddons = null;
-  if (config.inputs.trackerAddons) {
-    status.phase = `tracker addons ${archipelago}`;
-    const addonsFile = join(config.vendorDir, "tracker_addons.apworld");
+  if (pin.addons) {
+    const addonsFile = join(config.vendorDir, "addons", `${pin.addons}.apworld`);
     const addonTask = await readFile(join(config.analyzerDir, "tasks", ADDON_TASK_FILE));
     // The addons load against this tracker build and are analyzed by their own task, so both are part of the key.
-    const key = sha256(`${sha256(await readFile(addonsFile))}:${tracker.analysisKey}:${sha256(addonTask)}`);
+    const addonsKey = sha256(`${sha256(await readFile(addonsFile))}:${tracker.analysisKey}:${sha256(addonTask)}`);
     const addons = {
       kind: "addon",
       module: "tracker_addons",
-      version: config.inputs.trackerAddons.version,
+      version: pin.addons,
       archipelago,
-      key,
-      analysisKey: analysisKey(key),
+      key: addonsKey,
+      analysisKey: analysisKey(addonsKey),
       file: addonsFile,
       trackerAnalysisKey: tracker.analysisKey,
     };
     addons.analysis = await ensureAnalysis(addons, core, work);
-    if (addons.analysis.ok) {
-      trackerAddons = addons;
-      log(`tracker addons ${addons.version} ready for Archipelago ${archipelago}`);
-    } else {
-      recordFailure(addons, addons.analysis.error);
-    }
+    if (addons.analysis.ok) tracker.addons = addons;
+    else recordFailure(addons, addons.analysis.error);
   }
-  return { core, tracker, trackerAddons, analysisKey };
+  return tracker;
 }
 
-// Points the existing catalog at the new core, tracker and addons bundles as soon as they exist, and
+// Points the existing catalog at the new core and tracker bundles as soon as they exist, and
 // returns its sections. A new image serves its page immediately, and without this that page would run
 // against the previous image's runtime until the whole index had been processed.
 async function publishRuntimes(lease, runtimes) {

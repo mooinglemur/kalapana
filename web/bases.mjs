@@ -1,8 +1,8 @@
-// Picks which of the catalog's Archipelago versions (bases) to track a room with.
+// Picks which of the catalog's Archipelago versions (bases) and Universal Trackers to track a room with.
 
 export const AUTO = "auto";
 
-// Archipelago releases are plain numbers, so no prerelease handling.
+// The releases pinned here are plain numbers, so no prerelease handling.
 function compare(a, b) {
   const left = a.split(".").map(Number);
   const right = b.split(".").map(Number);
@@ -52,6 +52,25 @@ export function findEntries(catalog, { choice, reported, game, checksum }) {
     oldestFirst.flatMap((base) => (catalog.bases[base].games[game] ?? []).map((entry) => entry.version).reverse()),
   );
   return { base: null, matches: [], known: [...known] };
+}
+
+export const LATEST = "latest";
+
+// A base's trackers, newest first. A catalog from before there was a choice lists a single one.
+function trackersOf(section) {
+  return section.trackers ?? [{ ...section.tracker, addons: section.trackerAddons }];
+}
+
+// Every Universal Tracker version some base has, newest first.
+export function trackerVersions(catalog) {
+  const versions = Object.values(catalog.bases).flatMap((section) => trackersOf(section).map(({ version }) => version));
+  return [...new Set(versions)].sort((a, b) => compare(b, a));
+}
+
+// The tracker to use on a base: the chosen version, undefined if it isn't available there.
+export function findTracker(catalog, base, choice) {
+  const trackers = trackersOf(catalog.bases[base]);
+  return choice === LATEST ? trackers[0] : trackers.find(({ version }) => version === choice);
 }
 
 // The version to load a player's own apworld with, which no catalog entry narrows down.

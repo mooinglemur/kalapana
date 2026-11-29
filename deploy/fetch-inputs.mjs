@@ -1,4 +1,4 @@
-// Downloads and verifies the pinned inputs from inputs.json into a vendor directory.
+// Downloads and verifies the pinned inputs from inputs.json and trackers.json into a vendor directory.
 // Needs `tar` and `bzip2` on PATH. Usage: node deploy/fetch-inputs.mjs <vendor dir>
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -12,7 +12,8 @@ if (!vendorDir) {
   console.error("usage: node deploy/fetch-inputs.mjs <vendor dir>");
   process.exit(2);
 }
-const inputs = JSON.parse(await readFile(new URL("./inputs.json", import.meta.url), "utf8"));
+const readPins = async (name) => JSON.parse(await readFile(new URL(name, import.meta.url), "utf8"));
+const inputs = { ...(await readPins("./inputs.json")), ...(await readPins("./trackers.json")) };
 const dest = resolve(vendorDir);
 
 async function download(url, sha256) {
@@ -91,13 +92,16 @@ for (const name of [...wanted].sort()) {
   await writeFile(join(pyodideDir, entry.file_name), await download(inputs.pyodide.packageBaseUrl + entry.file_name, entry.sha256));
 }
 
-console.log(`tracker ${inputs.tracker.version}`);
-await writeFile(join(dest, "tracker.apworld"), await download(inputs.tracker.url, inputs.tracker.sha256));
-
-if (inputs.trackerAddons) {
-  console.log(`tracker addons ${inputs.trackerAddons.version}`);
-  await writeFile(join(dest, "tracker_addons.apworld"), await download(inputs.trackerAddons.url, inputs.trackerAddons.sha256));
+async function fetchVersions(label, versions, into) {
+  await rm(into, { recursive: true, force: true });
+  await mkdir(into, { recursive: true });
+  for (const { version, url, sha256 } of versions) {
+    console.log(`${label} ${version}`);
+    await writeFile(join(into, `${version}.apworld`), await download(url, sha256));
+  }
 }
+await fetchVersions("tracker", inputs.trackers, join(dest, "trackers"));
+await fetchVersions("tracker addons", inputs.addons, join(dest, "addons"));
 
 console.log("wheels");
 await fetchWheels(inputs.wheels, join(wheelDir, "common"));

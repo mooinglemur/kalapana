@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AUTO, archipelagoVersions, findEntries, roomVersion, uploadBase } from "../web/bases.mjs";
+import {
+  AUTO, LATEST, archipelagoVersions, findEntries, findTracker, roomVersion, trackerVersions, uploadBase,
+} from "../web/bases.mjs";
 
 const entry = (version, checksum) => ({ version, checksum });
 const catalog = {
@@ -51,6 +53,26 @@ test("an override uses only that version, without a notice", () => {
 test("a game no version matches lists the releases it knows", () => {
   assert.deepEqual(find({ reported: "0.6.7", game: "TUNIC", checksum: "other" }).known, ["0.6.7", "0.6.8"]);
   assert.deepEqual(find({ game: "Unknown", checksum: "x" }).known, []);
+});
+
+test("trackers are chosen per base, the newest by default", () => {
+  const tracker = (version) => ({ version, addons: null });
+  const trackers = {
+    bases: {
+      "0.6.7": { trackers: [tracker("0.3.9"), tracker("0.3.3")] },
+      "0.6.8": { trackers: [tracker("0.3.10"), tracker("0.3.9")] },
+    },
+  };
+  assert.deepEqual(trackerVersions(trackers), ["0.3.10", "0.3.9", "0.3.3"]);
+  assert.equal(findTracker(trackers, "0.6.7", LATEST).version, "0.3.9");
+  assert.equal(findTracker(trackers, "0.6.8", "0.3.9").version, "0.3.9");
+  assert.equal(findTracker(trackers, "0.6.8", "0.3.3"), undefined);
+});
+
+test("a catalog from before trackers could be chosen has the one it lists", () => {
+  const older = { bases: { "0.6.8": { tracker: { version: "0.3.8", bundle: "t" }, trackerAddons: { version: "0.1.4" } } } };
+  assert.deepEqual(trackerVersions(older), ["0.3.8"]);
+  assert.deepEqual(findTracker(older, "0.6.8", LATEST), { version: "0.3.8", bundle: "t", addons: { version: "0.1.4" } });
 });
 
 test("a player's apworld loads with the room's version, the override, or the newest", () => {

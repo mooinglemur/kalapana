@@ -5,16 +5,15 @@ import { buildBase, buildCatalog, catalogWithRuntimes, upgradeCatalog } from "..
 function inputs(pyodide = "0.29.4") {
   return {
     pyodide: { version: pyodide, packages: ["pyyaml"] },
-    tracker: { version: "0.3.8" },
-    trackerAddons: { version: "0.1.4" },
   };
 }
+
+const built = (version, analysisKey) => ({ version, analysisKey, analysis: { packages: [] } });
 
 function runtime(coreKey, trackerKey, addonsKey = null) {
   return {
     core: { key: coreKey, result: { packages: ["pyyaml"] } },
-    tracker: { analysisKey: trackerKey, analysis: { packages: [] } },
-    trackerAddons: addonsKey && { analysisKey: addonsKey, analysis: { packages: [] } },
+    trackers: [{ ...built("0.3.8", trackerKey), addons: addonsKey && built("0.1.4", addonsKey) }],
   };
 }
 
@@ -38,7 +37,7 @@ function catalog(versions, { prefix = "old", pyodide, addons } = {}) {
   const bases = Object.fromEntries(
     versions.map((version) => [
       version,
-      buildBase({ inputs: inputs(pyodide), runtime: runtime(`${prefix}-core-${version}`, `${prefix}-tracker-${version}`, addons), items: items(version) }),
+      buildBase({ runtime: runtime(`${prefix}-core-${version}`, `${prefix}-tracker-${version}`, addons), items: items(version) }),
     ]),
   );
   return buildCatalog({ inputs: inputs(pyodide), version: "0.1.0", bases });
@@ -62,7 +61,7 @@ test("new runtimes keep the previous catalog's games", () => {
   assert.equal(updated.kalapanaVersion, "0.1.0+abc1234");
   for (const version of ["0.6.7", "0.6.8"]) {
     assert.equal(updated.bases[version].core.bundle, `/bundles/core/new-core-${version}.zip`);
-    assert.equal(updated.bases[version].tracker.bundle, `/bundles/worlds/new-tracker-${version}.zip`);
+    assert.equal(updated.bases[version].trackers[0].bundle,`/bundles/worlds/new-tracker-${version}.zip`);
     assert.deepEqual(updated.bases[version].games, previous.bases[version].games);
   }
   assert.equal(updated.generatedAt, previous.generatedAt);
@@ -76,9 +75,15 @@ test("a base without analyzed games waits, and a base the image dropped goes", (
 
 test("tracker addons are listed when built, and dropped when a later runtime has none", () => {
   const withAddons = catalog(["0.6.8"], { addons: "addons" });
-  assert.deepEqual(withAddons.bases["0.6.8"].trackerAddons, { version: "0.1.4", bundle: "/bundles/worlds/addons.zip", packages: [] });
+  assert.deepEqual(withAddons.bases["0.6.8"].trackers[0].addons, { version: "0.1.4", bundle: "/bundles/worlds/addons.zip", packages: [] });
   const without = catalogWithRuntimes(withAddons, { inputs: inputs(), runtimes: newRuntimes(["0.6.8"]) });
-  assert.equal(without.bases["0.6.8"].trackerAddons, null);
+  assert.equal(without.bases["0.6.8"].trackers[0].addons, null);
+});
+
+test("trackers are listed newest first", () => {
+  const trackers = ["0.3.9", "0.3.10", "0.3.3"].map((version) => ({ ...built(version, version), addons: null }));
+  const section = buildBase({ runtime: { ...runtime("core", "tracker"), trackers }, items: [] });
+  assert.deepEqual(section.trackers.map(({ version }) => version), ["0.3.10", "0.3.9", "0.3.3"]);
 });
 
 test("no mix when world bundles were built for other pinned versions", () => {
@@ -89,8 +94,9 @@ test("no mix when world bundles were built for other pinned versions", () => {
 });
 
 test("a schema 1 catalog becomes a catalog with one base", () => {
-  const { schema, bases, ...shared } = catalog(["0.6.7"]);
-  const upgraded = upgradeCatalog({ schema: 1, archipelagoVersion: "0.6.7", ...shared, ...bases["0.6.7"] });
+  const { schema, bases, ...shared } = catalog(["0.6.7"], { addons: "addons" });
+  const { core, trackers: [{ addons: trackerAddons, ...tracker }], games } = bases["0.6.7"];
+  const upgraded = upgradeCatalog({ schema: 1, archipelagoVersion: "0.6.7", ...shared, core, tracker, trackerAddons, games });
   assert.deepEqual(upgraded, { schema, bases, ...shared });
   assert.equal(upgradeCatalog(null), null);
   const current = catalog(["0.6.8"]);

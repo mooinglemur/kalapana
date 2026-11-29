@@ -6,8 +6,8 @@ import { requestRefresh, startRefreshWatcher } from "./refresh.mjs";
 
 log(
   `kalapana ${config.version} starting on pod ${config.podName}: Archipelago ${config.inputs.archipelago.map(({ version }) => version).join(" and ")},`,
-  `Pyodide ${config.inputs.pyodide.version}, tracker ${config.inputs.tracker.version},`,
-  `tracker addons ${config.inputs.trackerAddons?.version ?? "none"}, data ${config.dataDir}`,
+  `Pyodide ${config.inputs.pyodide.version}, trackers ${config.inputs.trackers.map(({ version }) => version).join(", ")},`,
+  `data ${config.dataDir}`,
 );
 if (!config.adminToken) log("no admin token configured; /admin endpoints are disabled");
 

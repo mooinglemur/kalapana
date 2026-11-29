@@ -4,25 +4,25 @@ import { compareVersions } from "./semver.mjs";
 
 const SCHEMA = 2;
 
-// A base's bundles. trackerAddons is null when none are pinned or they failed analysis.
-function runtimeFields({ inputs, core, tracker, trackerAddons = null }) {
+const bundleFields = ({ version, analysisKey, analysis }) => ({
+  version,
+  bundle: `/bundles/worlds/${analysisKey}.zip`,
+  packages: analysis.packages,
+});
+
+// A base's bundles, trackers newest first. A tracker's addons are null when it has none or they failed
+// analysis.
+function runtimeFields({ core, trackers }) {
   return {
     core: { bundle: `/bundles/core/${core.key}.zip`, packages: core.result.packages },
-    tracker: {
-      version: inputs.tracker.version,
-      bundle: `/bundles/worlds/${tracker.analysisKey}.zip`,
-      packages: tracker.analysis.packages,
-    },
-    trackerAddons: trackerAddons && {
-      version: inputs.trackerAddons.version,
-      bundle: `/bundles/worlds/${trackerAddons.analysisKey}.zip`,
-      packages: trackerAddons.analysis.packages,
-    },
+    trackers: trackers
+      .map((tracker) => ({ ...bundleFields(tracker), addons: tracker.addons && bundleFields(tracker.addons) }))
+      .sort((a, b) => compareVersions(b.version, a.version)),
   };
 }
 
 // The catalog section for one base, from its runtime and its analyzed items.
-export function buildBase({ inputs, runtime, items }) {
+export function buildBase({ runtime, items }) {
   const games = {};
   for (const item of items) {
     const analysis = item.analysis;
@@ -47,7 +47,7 @@ export function buildBase({ inputs, runtime, items }) {
   }
   // Newest first: when several versions share a datapackage checksum, the browser takes the first.
   for (const entries of Object.values(games)) entries.sort((a, b) => compareVersions(b.version, a.version));
-  return { ...runtimeFields({ inputs, ...runtime }), games };
+  return { ...runtimeFields(runtime), games };
 }
 
 // The whole catalog, from sections by Archipelago version.
@@ -75,19 +75,19 @@ export function upgradeCatalog(previous) {
     generatedAt,
     kalapanaVersion,
     pyodide,
-    bases: { [archipelagoVersion]: { core, tracker, trackerAddons, games } },
+    bases: { [archipelagoVersion]: { core, trackers: [{ ...tracker, addons: trackerAddons }], games } },
   };
 }
 
 // The previous catalog's games with new runtimes, or null when that mix isn't safe: world bundles are
 // compiled for an Archipelago and Pyodide version, so only bases this image still has are kept, and none
-// if Pyodide changed. runtimes: { core, tracker, trackerAddons } by Archipelago version.
+// if Pyodide changed. runtimes: { core, trackers } by Archipelago version.
 export function catalogWithRuntimes(previous, { inputs, runtimes, version }) {
   if (previous?.schema !== SCHEMA || previous.pyodide?.version !== inputs.pyodide.version) return null;
   const bases = {};
   for (const [archipelago, runtime] of Object.entries(runtimes)) {
     const section = previous.bases[archipelago];
-    if (section) bases[archipelago] = { ...runtimeFields({ inputs, ...runtime }), games: section.games };
+    if (section) bases[archipelago] = { ...runtimeFields(runtime), games: section.games };
   }
   if (!Object.keys(bases).length) return null;
   return buildCatalog({ inputs, version, bases, generatedAt: previous.generatedAt });

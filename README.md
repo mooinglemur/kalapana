@@ -9,7 +9,7 @@ only serves files and keeps a catalog of apworld bundles built from the curated
 - **Refresh.** At startup and on `POST /admin/refresh`, the server:
   1. downloads the index;
   2. downloads every locked apworld version, checked against `index.lock`;
-  3. analyzes each new one in a sandbox (see below), along with the pinned Universal Tracker and its optional Tracker Addons, which add commands such as `/next_progression`;
+  3. analyzes each new one in a sandbox (see below), along with the pinned Universal Tracker versions and their optional Tracker Addons, which add commands such as `/next_progression`;
   4. publishes the catalog.
 
   Steps 3 and 4 run once for each pinned Archipelago version the index describes, with the worlds and releases the index offers there. Results are cached by apworld sha256 and Archipelago version, so later refreshes only process new versions.
@@ -66,7 +66,9 @@ Requires Node 26: the analyzer sandbox relies on the permission model's `--allow
 
 ## Updating pinned versions
 
-`deploy/inputs.json` pins the Archipelago releases (each with the wheels only it uses), Pyodide, Universal Tracker and Tracker Addons (optional; a new release of either rebuilds only their own bundles), the pure-Python wheels every Archipelago version shares, and pure-Python packages only published as source (a `sources` entry names the tarball and the package directory inside it), all by sha256. The catalog covers the Archipelago versions both the image and the index have. A refresh reports a version only the index has as a failure in `/admin/status`, drops a version only the image has, and stops if they have none in common.
+`deploy/inputs.json` pins the Archipelago releases (each with the wheels only it uses), Pyodide, the pure-Python wheels every Archipelago version shares, and pure-Python packages only published as source (a `sources` entry names the tarball and the package directory inside it), all by sha256. The catalog covers the Archipelago versions both the image and the index have. A refresh reports a version only the index has as a failure in `/admin/status`, drops a version only the image has, and stops if they have none in common.
+
+`deploy/trackers.json` pins the Universal Tracker versions players can choose from, and the Tracker Addons versions they're paired with (`addons`, which can be left out). The newest tracker is the default. Adding a version builds only its own bundles.
 
 Kalapana's own version is `VERSION` in `server/version.mjs`. The image build stamps in the commit it was built from (the `KALAPANA_COMMIT` build argument, which `.gitlab-ci.yml` fills from the pipeline), so the page footer reads `0.1.0+abc1234` (the commit as semver build metadata); a local run shows the number alone.
 

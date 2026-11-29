@@ -1,6 +1,8 @@
 // Page logic: find the room's game and matching world bundle, collect any files the world needs,
 // run the tracker in a worker, and render what it reports.
-import { AUTO, archipelagoVersions, findEntries, roomVersion, uploadBase } from "./bases.mjs";
+import {
+  AUTO, LATEST, archipelagoVersions, findEntries, findTracker, roomVersion, trackerVersions, uploadBase,
+} from "./bases.mjs";
 import { loadDatapackages, saveDatapackage } from "./datapackage-cache.mjs";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -33,6 +35,8 @@ let worker = null;
 let apworldFile = null;
 // AUTO, or the Archipelago version the player chose. Remembered with the connection.
 let archipelagoChoice = AUTO;
+// LATEST, or the Universal Tracker version the player chose, for every connection.
+let trackerChoice = LATEST;
 const images = new Map();
 const markerNodes = new Map();
 let markerBorder = 8;
@@ -41,7 +45,7 @@ let markerBorder = 8;
 // The server, slot and password survive a reload, and the last few combinations that actually
 // connected are offered from the Recent menu. All of it stays in this browser's localStorage.
 
-const STORAGE_KEYS = { fields: "kalapana.connection", recent: "kalapana.recent" };
+const STORAGE_KEYS = { fields: "kalapana.connection", recent: "kalapana.recent", tracker: "kalapana.tracker" };
 const RECENT_MAX = 10;
 
 function loadStored(key, fallback) {
@@ -357,8 +361,17 @@ function onSubmit(event) {
 }
 
 function runtimeInfo() {
-  const { core, tracker, trackerAddons } = catalog.bases[pending.base];
-  return { pyodide: catalog.pyodide, core, tracker, trackerAddons };
+  const { tracker } = pending;
+  return { pyodide: catalog.pyodide, core: catalog.bases[pending.base].core, tracker, trackerAddons: tracker.addons };
+}
+
+// Settles the Archipelago version, and with it the tracker.
+function setBase(base, notice) {
+  const tracker = findTracker(catalog, base, trackerChoice);
+  if (!tracker) {
+    throw new Error(`Universal Tracker ${trackerChoice} isn't available for Archipelago ${base}. Choose another version in the settings menu.`);
+  }
+  Object.assign(pending, { base, notice, tracker });
 }
 
 // Shows which Archipelago version Auto settled on, and why when it isn't the room's own.
@@ -366,6 +379,7 @@ function showBase(base = null, notice = null) {
   $("archipelago").options[0].textContent = base && archipelagoChoice === AUTO ? `Auto (${base})` : "Auto";
   $("base-notice").textContent = notice ?? "";
   $("base-notice").hidden = !notice;
+  showVersions();
 }
 
 function discardWorker() {
@@ -485,8 +499,7 @@ async function onConnect() {
 
     if (apworldFile) {
       const { base, notice } = uploadBase(catalog, { choice, reported });
-      pending.base = base;
-      pending.notice = notice;
+      setBase(base, notice);
       return await inspectUpload(attempt);
     }
     const { base, matches, notice, known } = findEntries(catalog, { choice, reported, game, checksum });
@@ -496,8 +509,7 @@ async function onConnect() {
       if (!known.length) throw new Error(`${game} isn't in the tracker catalog${where}.${other} If you have its apworld, you can use it instead.`);
       throw new Error(`No ${game} version in the catalog${where} matches this room's datapackage (${String(checksum).slice(0, 12)}…). Known versions: ${known.join(", ")}.${other} If you have the apworld the room was generated with, you can use it instead.`);
     }
-    pending.base = base;
-    pending.notice = notice;
+    setBase(base, notice);
     // The catalog sorts each game's versions newest first, numerically, so this is the latest match.
     const entry = matches[0];
     if (entry.disableUt) throw new Error(`The author of ${game} has asked Universal Tracker not to track it.`);
@@ -843,6 +855,12 @@ $("archipelago").addEventListener("change", (event) => {
   store(STORAGE_KEYS.fields, currentFields());
   if (isTracking() || pending || ui.phase === "checking") recheckWithChoice();
 });
+$("tracker-version").addEventListener("change", (event) => {
+  trackerChoice = event.target.value;
+  store(STORAGE_KEYS.tracker, trackerChoice);
+  if (isTracking() || pending || ui.phase === "checking") recheckWithChoice();
+  else showVersions();
+});
 $("connect-form").addEventListener("submit", onSubmit);
 for (const id of ["address", "slot", "password"]) {
   $(id).addEventListener("input", () => {
@@ -873,9 +891,11 @@ function source(href, text) {
   return link;
 }
 
+// The tracker in use, or the one the next connection would use.
 function showVersions() {
   const versions = archipelagoVersions(catalog);
-  const { tracker, trackerAddons } = catalog.bases[versions[0]];
+  const tracker = pending?.tracker ?? findTracker(catalog, versions[0], trackerChoice) ?? { version: trackerChoice };
+  const trackerAddons = tracker.addons;
   const parts = [
     source(SOURCES.kalapana, "kalapana"),
     catalog.kalapanaVersion ? ` ${catalog.kalapanaVersion}` : null,
@@ -902,13 +922,12 @@ const NAME_COMMANDS = {
   "/explain": "explain",
   "/get_logical_path": "logical_path",
 };
-// Registered by Tracker Addons, so suggested only when the catalog loads them.
+// Registered by Tracker Addons, so suggested only when the tracker in use has them.
 const ADDON_NAME_COMMANDS = { "/glp": "logical_path", "/nearest_locations": "regions", "/get_regions": "regions" };
 
 function nameListFor(command) {
   const lower = command.toLowerCase();
-  const addons = pending && catalog.bases[pending.base]?.trackerAddons;
-  const list = NAME_COMMANDS[lower] ?? (addons ? ADDON_NAME_COMMANDS[lower] : undefined);
+  const list = NAME_COMMANDS[lower] ?? (pending?.tracker?.addons ?ADDON_NAME_COMMANDS[lower] : undefined);
   return list && commandNames?.[list];
 }
 const SUGGESTIONS_MAX = 100;
@@ -1043,6 +1062,13 @@ try {
   const versions = archipelagoVersions(catalog);
   $("archipelago").append(...versions.map((version) => new Option(version, version)));
   setArchipelagoChoice(archipelagoChoice);
+  const trackers = trackerVersions(catalog);
+  $("tracker-version").options[0].textContent = `Latest (${trackers[0]})`;
+  $("tracker-version").append(...trackers.map((version) => new Option(version, version)));
+  const savedTracker = loadStored(STORAGE_KEYS.tracker, LATEST);
+  // A saved version may be gone from the catalog.
+  if (trackers.includes(savedTracker)) trackerChoice = savedTracker;
+  $("tracker-version").value = trackerChoice;
   showVersions();
   ui.phase = "ready";
   const games = new Set(versions.flatMap((version) => Object.keys(catalog.bases[version].games)));

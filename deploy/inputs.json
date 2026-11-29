@@ -30,16 +30,6 @@
     "packageBaseUrl": "https://cdn.jsdelivr.net/pyodide/v0.29.4/full/",
     "packages": ["pyyaml", "orjson", "requests", "ssl", "setuptools", "jinja2", "attrs", "docutils"]
   },
-  "tracker": {
-    "version": "0.3.8",
-    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.8/tracker.apworld",
-    "sha256": "2661cac9e4e337ab260f514c068724e15532d0500dcbc48616b0a26d6ac5b466"
-  },
-  "trackerAddons": {
-    "version": "0.1.4",
-    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.4/tracker_addons.apworld",
-    "sha256": "e09ce12620324c78b9a7ca83a45a2466acf11b29699bc001cc230ff7db9f588d"
-  },
   "wheels": [
     {
       "url": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl",
