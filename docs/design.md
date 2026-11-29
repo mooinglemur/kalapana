@@ -69,7 +69,7 @@ flowchart LR
 - **Analyzer** (`server/sandbox.mjs`, `analyzer/`). Each task is a child `node --permission` process running Pyodide:
   - **`build_core`** builds `core.zip` (precompiled) and `core-src.zip` (sources, for the analyzer), then smoke-tests importing `worlds`, `CommonClient` and `Generate`.
   - **`analyze_world`** imports one world alone. It records every registered game's datapackage checksum, whether UT needs a YAML (`ut_can_gen_without_yaml`), whether UT is disabled, whether the map needs an external poptracker pack, and which Pyodide packages the world imported. It then writes a reproducible precompiled bundle.
-  - **`analyze_addon`** builds Universal Tracker Addons, which registers extra tracker commands (`/next_progression`, `/get_depth`, `/nearest_locations`, `/glp`, `/get_regions`) rather than World classes. It unpacks the tracker's bundle first, since the addons import `worlds.tracker`, imports `worlds.tracker_addons` directly, and writes a precompiled bundle. Its cache key covers the addons file, the tracker build and this task. World analyses never load the addons, so neither the addons input nor this task is part of their key, and pinning a new addons release rebuilds only the addons.
+  - **`analyze_addon`** builds Universal Tracker Addons, which registers extra tracker commands (`/next_progression`, `/get_depth`, `/nearest_locations`, `/glp`, `/get_regions`, `/manually_collects`, `/locations_in_logic`) rather than World classes. It unpacks the tracker's bundle first, since the addons import `worlds.tracker`, imports `worlds.tracker_addons` directly, and writes a precompiled bundle. Its cache key covers the addons file, the tracker build and this task. World analyses never load the addons, so neither the addons input nor this task is part of their key, and pinning a new addons release rebuilds only the addons.
 - **Caching.** Completed analyses, including failures, are cached under a key that combines the apworld sha256 with a hash of the analyzer's context: the pinned inputs, the analyzer tasks and the stubs it imports. Crashes and timeouts aren't cached, so they are retried. Changing the analyzer therefore retries earlier failures, and bundle URLs change with it. Changing browser-only modules (the bridge and the WebSocket shim) rebuilds only the core bundle.
 
 ### Browser
@@ -140,8 +140,8 @@ analysis-v1/<key>/            bundle.zip, result.json (key = hash of analyzer co
   "archipelagoVersion": "0.6.7",
   "pyodide": { "version": "0.29.4", "base": "/runtime/pyodide-0.29.4/" },
   "core": { "bundle": "/bundles/core/<key>.zip", "packages": ["pyyaml"] },
-  "tracker": { "version": "0.3.3", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"] },
-  "trackerAddons": { "version": "0.1.1", "bundle": "/bundles/worlds/<key>.zip", "packages": [] },
+  "tracker": { "version": "0.3.8", "bundle": "/bundles/worlds/<key>.zip", "packages": ["pyyaml"] },
+  "trackerAddons": { "version": "0.1.4", "bundle": "/bundles/worlds/<key>.zip", "packages": [] },
   "kalapanaVersion": "0.1.0+abc1234",
   "games": {
     "TUNIC": [

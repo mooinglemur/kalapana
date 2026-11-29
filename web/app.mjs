@@ -550,6 +550,7 @@ function resetView({ clearLog = false } = {}) {
   $("labels").replaceChildren();
   $("map-select").replaceChildren();
   $("current-map").textContent = "";
+  $("clear-path").hidden = true;
   $("map").replaceChildren();
   $("map").removeAttribute("viewBox");
   setMapTabShown(false);
@@ -714,6 +715,9 @@ function onWorkerMessage({ data }) {
     case "map_image":
       showMapImage(message.source);
       break;
+    case "path":
+      $("clear-path").hidden = !message.shown;
+      break;
     case "timing":
       ui.updates.push({ at: Date.now(), ...message });
       break;
@@ -807,6 +811,7 @@ for (const id of ["address", "slot", "password"]) {
 }
 $("start").addEventListener("click", () => startTracking().catch((err) => setStatus("down", err.message, { error: true })));
 $("map-select").addEventListener("change", (event) => worker?.postMessage(JSON.stringify({ type: "load_map", map: event.target.value })));
+$("clear-path").addEventListener("click", () => worker?.postMessage(JSON.stringify({ type: "clear_path" })));
 // --- the footer ---------------------------------------------------------------------------------
 // Each component's name links to its source. Links open in a new tab: following one while tracking
 // would terminate the worker and lose the session.

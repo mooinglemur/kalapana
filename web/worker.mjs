@@ -74,11 +74,14 @@ async function start({ yamls, pack, connect, datapackages }) {
   await time("tracker", async () => {
     py.FS.mkdirTree("/ap/Players");
     for (const yaml of yamls) py.FS.writeFile(`/ap/Players/${yaml.name}`, yaml.bytes);
+    // The file keeps its name because UT derives a nested pack's inner folder from it. The bridge finds the
+    // archive in image paths by its lowercase extension.
+    const packPath = pack && `/ap/packs/${pack.name.replace(/\.zip$/i, "")}.zip`;
     if (pack) {
       py.FS.mkdirTree("/ap/packs");
-      py.FS.writeFile("/ap/packs/pack.zip", pack.bytes);
+      py.FS.writeFile(packPath, pack.bytes);
     }
-    py.globals.set("pack_path", pack ? "/ap/packs/pack.zip" : null);
+    py.globals.set("pack_path", packPath);
     await py.runPythonAsync(`
 import browser_websocket
 browser_websocket.install()

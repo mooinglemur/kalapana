@@ -12,14 +12,14 @@
     "packages": ["pyyaml", "orjson", "requests", "ssl", "setuptools", "jinja2", "attrs", "docutils"]
   },
   "tracker": {
-    "version": "0.3.3",
-    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.3/tracker.apworld",
-    "sha256": "a909f96404b0009865d39b87cec8bb749446783577d77bd4fa14431cef0c2140"
+    "version": "0.3.8",
+    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_v0.3.8/tracker.apworld",
+    "sha256": "2661cac9e4e337ab260f514c068724e15532d0500dcbc48616b0a26d6ac5b466"
   },
   "trackerAddons": {
-    "version": "0.1.1",
-    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.1/tracker_addons.apworld",
-    "sha256": "167b38de772e1097d261a45dabd14f6edbb1b61c7f617acee9c91156305a1f98"
+    "version": "0.1.4",
+    "url": "https://github.com/FarisTheAncient/Archipelago/releases/download/Tracker_Addons_v0.1.4/tracker_addons.apworld",
+    "sha256": "e09ce12620324c78b9a7ca83a45a2466acf11b29699bc001cc230ff7db9f588d"
   },
   "wheels": [
     {

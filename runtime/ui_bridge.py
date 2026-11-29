@@ -180,6 +180,9 @@ class MarkerStandIn:
     def colors(self) -> list[str]:
         statuses = list(self.locationDict.values())
         if self.kind == "deferred":
+            # An entrance on the path from the latest /get_logical_path (UT 0.3.5 and later).
+            if "path" in statuses:
+                return [get_ut_color("hinted")]
             if "passable" in statuses:
                 return [get_ut_color("in_logic")]
             if "impassable" in statuses:
@@ -245,6 +248,10 @@ class MapPageStandIn:
             "icons": [{"x": x, "y": y, "source": f"{ctx.root_pack_path}/{ref}"} for x, y, ref in location_icons],
             "size": ctx.ui.loc_icon_size,
         })
+
+    def update_items(self, inventory, manual_items) -> None:
+        # UT 0.3.5 and later calls this on every update to draw its item panels, which the page doesn't have.
+        pass
 
 
 class BridgeUI:
@@ -467,6 +474,8 @@ class BrowserTrackerContext(TrackerGameContext):
         logic_seconds = time.perf_counter() - started
         self.tracker_page.flush()
         self.flush_markers()
+        # UT before 0.3.5 doesn't highlight paths.
+        post({"type": "path", "shown": bool(getattr(self, "logical_path_entrances", None))})
         self.post_names()
         post({"type": "timing", "logic": round(logic_seconds, 4), "total": round(time.perf_counter() - started, 4),
               "items": len(self.items_received), "checked": len(self.checked_locations)})
@@ -609,6 +618,8 @@ def handle(message_json: str) -> None:
     elif kind == "load_map":
         ctx.load_map(message["map"])
         ctx.updateTracker()
+    elif kind == "clear_path":
+        ctx.clear_path()
     elif kind == "visibility":
         reconnector.notify("visible" if message["visible"] else "hidden")
     elif kind == "online":
