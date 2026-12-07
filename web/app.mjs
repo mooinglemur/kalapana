@@ -106,32 +106,68 @@ function ago(timestamp) {
   return `${Math.round(hours / 24)} days ago`;
 }
 
+function forgetRecent(matches) {
+  store(STORAGE_KEYS.recent, loadStored(STORAGE_KEYS.recent, []).filter((item) => !matches(item)));
+  renderRecent();
+}
+
 function renderRecent() {
   const recent = loadStored(STORAGE_KEYS.recent, []);
   $("recent-button").hidden = recent.length === 0;
-  $("recent-list").replaceChildren(...recent.map((entry) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    const title = document.createElement("span");
-    title.textContent = `${entry.slot} on ${hidePorts(entry.address)}`;
-    const detail = document.createElement("span");
-    detail.className = "hint";
-    detail.textContent = [entry.game, ago(entry.at)].filter(Boolean).join(" · ");
-    button.append(title, detail);
-    button.addEventListener("click", () => {
-      $("recent").hidePopover();
-      if (sameCombination(entry, currentFields())) return;
-      // Picking another connection while tracking switches to it.
-      const switching = isTracking();
-      if (switching) stopTracking();
-      fillFields(entry);
-      abandonCheckedRoom();
-      apworldFile = null;
-      showApworldChoice();
-      if (switching) onConnect();
-    });
+  if (recent.length === 0) $("recent").hidePopover();
+  // One group per address, in the order each address was last used.
+  const groups = new Map();
+  for (const entry of recent) {
+    if (!groups.has(entry.address)) groups.set(entry.address, []);
+    groups.get(entry.address).push(entry);
+  }
+  $("recent-list").replaceChildren(...[...groups].map(([address, entries]) => {
     const li = document.createElement("li");
-    li.append(button);
+    const head = document.createElement("div");
+    head.className = "recent-group-head";
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = hidePorts(address);
+    const forgetAddress = document.createElement("button");
+    forgetAddress.type = "button";
+    forgetAddress.className = "linklike";
+    forgetAddress.textContent = "Forget address";
+    forgetAddress.addEventListener("click", () => forgetRecent((item) => item.address === address));
+    head.append(label, forgetAddress);
+    li.append(head);
+    for (const entry of entries) {
+      const row = document.createElement("div");
+      row.className = "recent-entry";
+      const button = document.createElement("button");
+      button.type = "button";
+      const title = document.createElement("span");
+      title.textContent = entry.slot;
+      const detail = document.createElement("span");
+      detail.className = "hint";
+      detail.textContent = [entry.game, ago(entry.at)].filter(Boolean).join(" · ");
+      button.append(title, detail);
+      button.addEventListener("click", () => {
+        $("recent").hidePopover();
+        if (sameCombination(entry, currentFields())) return;
+        // Picking another connection while tracking switches to it.
+        const switching = isTracking();
+        if (switching) stopTracking();
+        fillFields(entry);
+        abandonCheckedRoom();
+        apworldFile = null;
+        showApworldChoice();
+        if (switching) onConnect();
+      });
+      const forget = document.createElement("button");
+      forget.type = "button";
+      forget.className = "recent-forget";
+      forget.textContent = "\u00d7";
+      forget.title = "Forget this connection";
+      forget.setAttribute("aria-label", `Forget ${entry.slot} on ${hidePorts(address)}`);
+      forget.addEventListener("click", () => forgetRecent((item) => sameCombination(item, entry)));
+      row.append(button, forget);
+      li.append(row);
+    }
     return li;
   }));
 }
