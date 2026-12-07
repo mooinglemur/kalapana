@@ -320,6 +320,30 @@ button:disabled, input:disabled { opacity: 0.6; cursor: default; }
 .menu li button:focus-visible { background: var(--bg); }
 .menu .linklike { margin: 0 0.4rem; font-size: 0.85rem; }
 
+.menu li + li { margin-top: 0.5rem; }
+
+.menu .recent-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 0.4rem;
+}
+
+.menu .recent-group-head .linklike { width: auto; margin: 0; padding: 0; white-space: nowrap; }
+
+.menu .recent-entry { display: flex; align-items: center; }
+.menu .recent-entry > button:first-child { flex: 1; min-width: 0; }
+
+.menu li .recent-forget {
+  flex-direction: row;
+  width: auto;
+  padding: 0.35rem 0.6rem;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
 @supports not selector(:popover-open) {
   [popover].menu { display: none; }
 }
